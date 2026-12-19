@@ -4,7 +4,7 @@
 # address the seniors can open, then `docker compose restart`.
 services:
   digent:
-    image: ghcr.io/OWNER/digent:latest   # or: build: .
+    image: ghcr.io/OWNER/digent:latest   # replace OWNER with the GitHub account, or delete this line to build locally
     build: .
     restart: unless-stopped
     ports:
