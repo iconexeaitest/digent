@@ -1,0 +1,197 @@
+//! Source registry: seeded once from `sources.toml`, then edited in the app.
+
+use crate::db::{audit, now_utc, Db};
+use anyhow::{bail, Context, Result};
+use rusqlite::{params, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceInput {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub url: String,
+    #[serde(default = "default_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub item_selector: String,
+    #[serde(default)]
+    pub link_selector: String,
+    #[serde(default)]
+    pub include_pattern: String,
+    #[serde(default)]
+    pub exclude_pattern: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub notes: String,
+}
+
+fn default_kind() -> String {
+    "html".into()
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Source {
+    #[serde(flatten)]
+    pub input: SourceInput,
+    pub baseline_done: bool,
+    pub last_run_at: Option<String>,
+    pub last_status: Option<String>,
+    pub last_error: Option<String>,
+    pub last_found: Option<i64>,
+    pub last_new: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct SourcesFile {
+    #[serde(default)]
+    sources: Vec<SourceInput>,
+}
+
+impl SourceInput {
+    pub fn validate(&self) -> Result<()> {
+        if self.id.trim().is_empty() || !self.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            bail!("source id must be letters, digits, '-' or '_'");
+        }
+        if self.name.trim().is_empty() || self.category.trim().is_empty() {
+            bail!("source name and category are required");
+        }
+        let u = url::Url::parse(self.url.trim()).context("source url is not a valid URL")?;
+        if !matches!(u.scheme(), "http" | "https") {
+            bail!("source url must be http or https");
+        }
+        if !matches!(self.kind.as_str(), "rss" | "html") {
+            bail!("source kind must be 'rss' or 'html'");
+        }
+        for sel in [&self.item_selector, &self.link_selector] {
+            if !sel.trim().is_empty() {
+                scraper::Selector::parse(sel).map_err(|e| anyhow::anyhow!("invalid CSS selector '{sel}': {e}"))?;
+            }
+        }
+        for pat in [&self.include_pattern, &self.exclude_pattern] {
+            if !pat.trim().is_empty() {
+                regex::Regex::new(pat).with_context(|| format!("invalid regex '{pat}'"))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn from_row(r: &Row) -> rusqlite::Result<Source> {
+    Ok(Source {
+        input: SourceInput {
+            id: r.get("id")?,
+            name: r.get("name")?,
+            category: r.get("category")?,
+            url: r.get("url")?,
+            kind: r.get("kind")?,
+            item_selector: r.get("item_selector")?,
+            link_selector: r.get("link_selector")?,
+            include_pattern: r.get("include_pattern")?,
+            exclude_pattern: r.get("exclude_pattern")?,
+            enabled: r.get::<_, i64>("enabled")? == 1,
+            notes: r.get("notes")?,
+        },
+        baseline_done: r.get::<_, i64>("baseline_done")? == 1,
+        last_run_at: r.get("last_run_at")?,
+        last_status: r.get("last_status")?,
+        last_error: r.get("last_error")?,
+        last_found: r.get("last_found")?,
+        last_new: r.get("last_new")?,
+    })
+}
+
+pub fn seed_from_file(db: &Db, path: &Path) -> Result<usize> {
+    let seeded = db.with(|c| {
+        Ok(c.query_row("SELECT value FROM meta WHERE key = 'sources_seeded'", [], |r| r.get::<_, String>(0))
+            .optional()?
+            .is_some())
+    })?;
+    if seeded {
+        return Ok(0);
+    }
+    if !path.exists() {
+        tracing::warn!("{} not found; starting with no sources", path.display());
+        return Ok(0);
+    }
+    let raw = std::fs::read_to_string(path)?;
+    let file: SourcesFile = toml::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?;
+    let mut n = 0;
+    for s in &file.sources {
+        s.validate().with_context(|| format!("source '{}'", s.id))?;
+        upsert(db, s, "seed")?;
+        n += 1;
+    }
+    db.with(|c| {
+        c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('sources_seeded', ?1)", [now_utc()])?;
+        Ok(())
+    })?;
+    Ok(n)
+}
+
+pub fn list(db: &Db) -> Result<Vec<Source>> {
+    db.with(|c| {
+        let mut st = c.prepare("SELECT * FROM sources ORDER BY category, name")?;
+        let rows = st.query_map([], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+}
+
+pub fn get(db: &Db, id: &str) -> Result<Option<Source>> {
+    db.with(|c| Ok(c.query_row("SELECT * FROM sources WHERE id = ?1", [id], from_row).optional()?))
+}
+
+pub fn upsert(db: &Db, s: &SourceInput, actor: &str) -> Result<()> {
+    s.validate()?;
+    db.with(|c| {
+        let existing: Option<String> =
+            c.query_row("SELECT url FROM sources WHERE id = ?1", [&s.id], |r| r.get(0)).optional()?;
+        c.execute(
+            "INSERT INTO sources (id, name, category, url, kind, item_selector, link_selector,
+                 include_pattern, exclude_pattern, enabled, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, category = excluded.category,
+                 url = excluded.url, kind = excluded.kind, item_selector = excluded.item_selector,
+                 link_selector = excluded.link_selector, include_pattern = excluded.include_pattern,
+                 exclude_pattern = excluded.exclude_pattern, enabled = excluded.enabled, notes = excluded.notes",
+            params![
+                s.id.trim(),
+                s.name.trim(),
+                s.category.trim(),
+                s.url.trim(),
+                s.kind,
+                s.item_selector.trim(),
+                s.link_selector.trim(),
+                s.include_pattern.trim(),
+                s.exclude_pattern.trim(),
+                s.enabled as i64,
+                s.notes.trim(),
+                now_utc()
+            ],
+        )?;
+        // A new URL means a new page: take a fresh baseline so old entries are not reported as new.
+        if existing.as_deref().is_some_and(|u| u != s.url.trim()) {
+            c.execute("UPDATE sources SET baseline_done = 0 WHERE id = ?1", [&s.id])?;
+        }
+        if actor != "seed" {
+            audit(c, actor, if existing.is_some() { "source.updated" } else { "source.added" }, None, &s.id)?;
+        }
+        Ok(())
+    })
+}
+
+pub fn delete(db: &Db, id: &str, actor: &str) -> Result<()> {
+    db.with(|c| {
+        let n = c.execute("DELETE FROM sources WHERE id = ?1", [id])?;
+        if n == 0 {
+            bail!("source '{id}' not found");
+        }
+        audit(c, actor, "source.deleted", None, id)?;
+        Ok(())
+    })
+}

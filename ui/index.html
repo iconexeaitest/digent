@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Digent</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/">Digent <span class="brand-sub">Digest Agent</span></a>
+    <nav id="nav">
+      <a href="#/" data-route="home">This week</a>
+      <a href="#/digests" data-route="digests">Digests</a>
+      <a href="#/sources" data-route="sources">Sources</a>
+      <a href="#/recipients" data-route="recipients">Recipients</a>
+      <a href="#/audit" data-route="audit">Audit log</a>
+      <a href="#/settings" data-route="settings">Settings</a>
+    </nav>
+    <div class="who"><button id="who-btn" class="link" title="Your name is recorded in the audit log">Operator</button></div>
+  </header>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <main id="view" tabindex="-1"><p class="muted">Loading…</p></main>
+  <script src="/app.js"></script>
+</body>
+</html>

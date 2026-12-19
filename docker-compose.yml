@@ -1,0 +1,19 @@
+# docker compose up -d   then open http://localhost:8080
+# First start writes /config/digent.toml and sources.toml into ./digent-config.
+# Edit digent.toml there: set server.bind = "0.0.0.0:8080" and server.public_url to an
+# address the seniors can open, then `docker compose restart`.
+services:
+  digent:
+    image: ghcr.io/OWNER/digent:latest   # or: build: .
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./digent-config:/config
+    environment:
+      TZ: Asia/Kolkata
+      # Required when binding 0.0.0.0. Generate one: openssl rand -hex 24
+      DIGENT_API_KEY: ${DIGENT_API_KEY:?set DIGENT_API_KEY in .env}
+      DIGENT_SMTP_PASSWORD: ${DIGENT_SMTP_PASSWORD:-}
+      DIGENT_PA_WEBHOOK_URL: ${DIGENT_PA_WEBHOOK_URL:-}

@@ -1,0 +1,7 @@
+/target
+/data
+/digent-config
+digent.toml
+.env
+*.eml
+/dist

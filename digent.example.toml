@@ -1,0 +1,55 @@
+# Digent configuration. Copy to digent.toml (the app does this on first start).
+# Secrets never go in this file: it only names the environment variables that hold them.
+
+sources_file = "sources.toml"
+
+[server]
+# 127.0.0.1 = only this PC. Use "0.0.0.0:8080" to let seniors on the office network
+# open review links; that REQUIRES the DIGENT_API_KEY environment variable.
+bind = "127.0.0.1:8080"
+# Base of the links in review emails. Must open from the senior's computer,
+# e.g. "http://192.168.1.20:8080" on an office LAN.
+public_url = "http://localhost:8080"
+open_browser = true
+
+[data]
+dir = "data"
+keep_snapshots = true          # raw copy of every page read, named by its SHA-256
+
+[schedule]
+enabled = true
+cron = "0 30 7 * * Mon"        # sec min hour day month weekday -> Mondays 07:30
+timezone = "Asia/Kolkata"
+auto_submit = true             # email the draft to seniors as soon as it is compiled
+
+[digest]
+title = "Weekly Regulatory Update"
+firm_name = "Your Firm Name"
+lookback_days = 7
+max_items_per_section = 40     # extra items arrive unticked; the reviewer can tick them back
+review_link_valid_hours = 168  # 7 days
+on_approval = "send"           # send | hold | record_only
+client_channel = "email"       # email | power_automate | both
+section_order = ["GST", "Income Tax", "Customs", "Corporate Laws", "RBI / FEMA", "SEBI", "ICAI"]
+disclaimer = "Titles and links are reproduced as published on the official portals. Read the source document before acting on any item."
+
+[smtp]
+transport = "file"             # file = write .eml files to data/mail-outbox (safe first run); smtp = really send
+host = "smtp.gmail.com"        # Outlook/M365: smtp.office365.com ; Zoho: smtp.zoho.in
+port = 587
+security = "starttls"          # starttls (587) | tls (465) | none (local relay only)
+username = ""                  # usually the full mailbox address
+password_env = "DIGENT_SMTP_PASSWORD"
+from = "Digent <updates@yourfirm.in>"
+reply_to = ""
+client_batch_size = 1          # 1 = one email per client; e.g. 50 = BCC batches of 50
+
+[automation]
+webhook_url_env = "DIGENT_PA_WEBHOOK_URL"   # Power Automate "When an HTTP request is received" URL
+outbox_dir = ""                             # optional folder (e.g. OneDrive) for file-triggered flows
+api_key_env = "DIGENT_API_KEY"              # protects /api when set
+
+[recipients]
+# Used once, on first start. Manage the lists in the app afterwards.
+seniors = []                   # e.g. ["Partner Name <partner@yourfirm.in>"]
+clients = []

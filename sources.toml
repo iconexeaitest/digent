@@ -1,0 +1,100 @@
+# Digent source list. Read ONCE on first start to seed the database; after that,
+# add, edit, test and disable sources in the app (Sources tab).
+#
+# kind = "rss"   RSS or Atom feed. The most reliable option. Use one wherever a portal offers it.
+# kind = "html"  A listing page. With item_selector set, each match is one item
+#                (e.g. "table tbody tr"). Without it, a heuristic keeps links that read like
+#                notifications/circulars or point at PDFs.
+# include_pattern / exclude_pattern: case-insensitive regex applied to titles.
+#
+# Portals change their layout without notice. Press "Test" on each source after
+# installing, and again whenever the review email shows a portal as "Nothing matched".
+
+[[sources]]
+id = "rbi-notifications"
+name = "RBI Notifications"
+category = "RBI / FEMA"
+kind = "rss"
+url = "https://www.rbi.org.in/notifications_rss.xml"
+notes = "Official RBI RSS feed (circulars, master directions). Verified live Dec 2026."
+
+[[sources]]
+id = "rbi-press"
+name = "RBI Press Releases"
+category = "RBI / FEMA"
+kind = "rss"
+url = "https://www.rbi.org.in/pressreleases_rss.xml"
+include_pattern = "FEMA|foreign exchange|KYC|NBFC|penalty|directions?|monetary policy|ECB|LRS|ODI|FDI|draft|guidelines"
+exclude_pattern = "auction|money market operations|reserve money|weekly statistical"
+notes = "Filtered to compliance-relevant releases; widen include_pattern if needed."
+
+[[sources]]
+id = "sebi"
+name = "SEBI Circulars, Orders and Press Releases"
+category = "SEBI"
+kind = "rss"
+url = "https://www.sebi.gov.in/sebirss.xml"
+exclude_pattern = "^Appeal No|^Order in respect of|^Order in the matter of|Settlement Order|Adjudication Order|Recovery Certificate|Remittance Order|Release Order|Attachment Order|Demand Notice|Notice of Demand|^Corrigendum to the Order|Interim Order|Confirmatory Order"
+notes = "Official SEBI RSS feed. Individual appeals and enforcement orders are filtered out; remove exclude_pattern to keep them. Verified live Dec 2026."
+
+[[sources]]
+id = "it-efiling-news"
+name = "Income Tax e-Filing: Latest News"
+category = "Income Tax"
+kind = "html"
+url = "https://www.incometax.gov.in/iec/foportal/latest-news"
+item_selector = "div.view-content .views-row"
+notes = "CBDT notifications, circulars and advisories with dates. Verified live Dec 2026."
+
+[[sources]]
+id = "it-notifications"
+name = "Income Tax Department: Notifications"
+category = "Income Tax"
+kind = "html"
+url = "https://www.incometaxindia.gov.in/Pages/communications/notifications.aspx"
+enabled = false
+notes = "Not verified. The e-Filing news source already carries CBDT notifications. Test before enabling."
+
+[[sources]]
+id = "it-circulars"
+name = "Income Tax Department: Circulars"
+category = "Income Tax"
+kind = "html"
+url = "https://www.incometaxindia.gov.in/Pages/communications/circulars.aspx"
+enabled = false
+notes = "Not verified. The e-Filing news source already carries CBDT circulars. Test before enabling."
+
+[[sources]]
+id = "gst-portal-news"
+name = "GST Portal: News and Updates"
+category = "GST"
+kind = "html"
+url = "https://www.gst.gov.in/newsandupdates"
+enabled = false
+notes = "Live test Dec 2026: page loads but its list is drawn by JavaScript, so nothing can be read over plain HTTP. Check GSTN advisories by hand or add a feed URL if GSTN publishes one."
+
+[[sources]]
+id = "cbic-gst-central-tax"
+name = "CBIC: Central Tax Notifications"
+category = "GST"
+kind = "html"
+url = "https://taxinformation.cbic.gov.in/content-page/explore-notification"
+enabled = false
+notes = "Live test Dec 2026: TLS handshake refused for automated clients, and the page is a JavaScript application. Ships disabled; check CBIC by hand or add a feed URL."
+
+[[sources]]
+id = "mca-notifications"
+name = "MCA: Notifications"
+category = "Corporate Laws"
+kind = "html"
+url = "https://www.mca.gov.in/content/mca/global/en/acts-rules/ebooks/notifications.html"
+notes = "Live test Dec 2026: the portal answers HTTP 403 to automated requests. Digent does not get around that, so this shows as 'Blocked' in every review email as a reminder to check MCA by hand. Disable it if that reminder is not wanted."
+
+[[sources]]
+id = "icai-announcements"
+name = "ICAI Announcements"
+category = "ICAI"
+kind = "html"
+url = "https://www.icai.org/category/announcements"
+enabled = false
+notes = "Enable if your clients need ICAI announcements."

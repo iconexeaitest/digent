@@ -1,0 +1,556 @@
+//! HTTP layer: the operator UI, the senior's review page, and the JSON API that
+//! the UI and Power Automate both use.
+
+use crate::app::{AppError, AppRef};
+use crate::compiler::{esc, render_html, render_text, Audience};
+use crate::hitl::{self, Decision};
+use crate::sources::SourceInput;
+use crate::{fetch, mailer, pipeline, recipients, scheduler, sources};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Form, Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+const INDEX_HTML: &str = include_str!("../ui/index.html");
+const APP_JS: &str = include_str!("../ui/app.js");
+const APP_CSS: &str = include_str!("../ui/app.css");
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let (code, msg) = match &self {
+            AppError::NotFound(m) => (StatusCode::NOT_FOUND, m.clone()),
+            AppError::Conflict(m) => (StatusCode::CONFLICT, m.clone()),
+            AppError::Forbidden(m) => (StatusCode::FORBIDDEN, m.clone()),
+            AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m.clone()),
+            AppError::Internal(e) => {
+                tracing::error!("internal error: {e:#}");
+                (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
+            }
+        };
+        (code, Json(json!({ "error": msg }))).into_response()
+    }
+}
+
+type R<T> = Result<T, AppError>;
+
+fn ise(e: anyhow::Error) -> AppError {
+    hitl::lift(e)
+}
+
+fn actor(h: &HeaderMap) -> String {
+    h.get("x-actor")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().chars().take(80).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "operator".into())
+}
+
+pub fn router(app: AppRef) -> Router {
+    let api = Router::new()
+        .route("/status", get(status))
+        .route("/runs", get(list_runs).post(start_run))
+        .route("/sources", get(list_sources).post(save_source))
+        .route("/sources/test", post(test_source))
+        .route("/sources/{id}", axum::routing::delete(delete_source))
+        .route("/digests", get(list_digests))
+        .route("/digests/compile", post(compile_now))
+        .route("/digests/{id}", get(get_digest))
+        .route("/digests/{id}/preview", get(preview_digest))
+        .route("/digests/{id}/items/{item_id}", post(toggle_item))
+        .route("/digests/{id}/note", post(set_note))
+        .route("/digests/{id}/submit", post(submit))
+        .route("/digests/{id}/recall", post(recall))
+        .route("/digests/{id}/resend-review", post(resend_review))
+        .route("/digests/{id}/decision", post(decide))
+        .route("/digests/{id}/release", post(release))
+        .route("/digests/{id}/mark-forwarded", post(mark_forwarded))
+        .route("/digests/{id}/revise", post(revise))
+        .route("/recipients", get(list_recipients).post(add_recipients))
+        .route("/recipients/{id}", post(update_recipient).delete(delete_recipient))
+        .route("/mail/test", post(test_mail))
+        .route("/audit", get(audit_log))
+        .layer(middleware::from_fn_with_state(app.clone(), require_key));
+
+    Router::new()
+        .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
+        .route("/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS) }))
+        .route("/healthz", get(|| async { Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION")})) }))
+        .route("/review/{token}", get(review_page).post(review_submit))
+        .nest("/api", api)
+        .layer(middleware::from_fn(security_headers))
+        .with_state(app)
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert("x-content-type-options", "nosniff".parse().expect("hdr"));
+    h.insert("referrer-policy", "no-referrer".parse().expect("hdr"));
+    h.insert("x-frame-options", "SAMEORIGIN".parse().expect("hdr"));
+    res
+}
+
+/// When an API key is configured, every /api call must present it.
+async fn require_key(State(app): State<AppRef>, req: Request, next: Next) -> Response {
+    if let Some(key) = app.cfg.api_key() {
+        let given = req
+            .headers()
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+            .or_else(|| {
+                req.headers()
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let ok = given.len() == key.len() && given.bytes().zip(key.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
+        if !ok {
+            return (StatusCode::UNAUTHORIZED, Json(json!({"error": "API key required", "auth": "required"}))).into_response();
+        }
+    }
+    next.run(req).await
+}
+
+// ----- status & runs --------------------------------------------------------
+
+async fn status(State(app): State<AppRef>) -> R<Json<Value>> {
+    let (last_run, counts): (Option<Value>, Value) = app
+        .db
+        .with(|c| {
+            let last = c
+                .query_row(
+                    "SELECT id, trigger, started_at, finished_at, status, sources_ok, sources_failed, new_items, digest_id, error
+                     FROM runs ORDER BY started_at DESC LIMIT 1",
+                    [],
+                    |r| {
+                        Ok(json!({"id": r.get::<_, String>(0)?, "trigger": r.get::<_, String>(1)?, "started_at": r.get::<_, String>(2)?,
+                            "finished_at": r.get::<_, Option<String>>(3)?, "status": r.get::<_, String>(4)?,
+                            "sources_ok": r.get::<_, i64>(5)?, "sources_failed": r.get::<_, i64>(6)?, "new_items": r.get::<_, i64>(7)?,
+                            "digest_id": r.get::<_, Option<String>>(8)?, "error": r.get::<_, Option<String>>(9)?}))
+                    },
+                )
+                .ok();
+            let n = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+            let counts = json!({
+                "sources": n("SELECT COUNT(*) FROM sources WHERE enabled = 1"),
+                "items": n("SELECT COUNT(*) FROM items WHERE baseline = 0"),
+                "seniors": n("SELECT COUNT(*) FROM recipients WHERE role = 'senior' AND active = 1"),
+                "clients": n("SELECT COUNT(*) FROM recipients WHERE role = 'client' AND active = 1"),
+                "pending_review": n("SELECT COUNT(*) FROM digests WHERE status = 'PendingReview'"),
+            });
+            Ok((last, counts))
+        })
+        .map_err(ise)?;
+    let current = hitl::list(&app, 10)?
+        .into_iter()
+        .find(|d| d.status != "Superseded")
+        .map(|d| json!({"id": d.id, "status": d.status, "subject": d.subject, "included": d.included, "total": d.total,
+                        "created_at": d.created_at, "decided_by": d.decided_by, "sent_at": d.sent_at}));
+    let cfg = &app.cfg;
+    Ok(Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "running": app.run_lock.try_lock().is_err(),
+        "last_run": last_run,
+        "current_digest": current,
+        "counts": counts,
+        "next_run": scheduler::next_run(&app).map(|d| d.with_timezone(&app.tz).format("%a %d %b %Y, %H:%M %Z").to_string()),
+        "config": {
+            "public_url": cfg.public_url(),
+            "schedule": {"enabled": cfg.schedule.enabled, "cron": cfg.schedule.cron, "timezone": cfg.schedule.timezone, "auto_submit": cfg.schedule.auto_submit},
+            "on_approval": cfg.digest.on_approval,
+            "client_channel": cfg.digest.client_channel,
+            "mail": mailer::transport_label(cfg),
+            "mail_from": cfg.smtp.from,
+            "smtp_password_set": cfg.smtp_password().is_some(),
+            "power_automate_webhook": cfg.webhook_url().is_some(),
+            "power_automate_folder": cfg.automation.outbox_dir,
+            "api_key_required": cfg.api_key().is_some(),
+            "review_link_valid_hours": cfg.digest.review_link_valid_hours,
+            "lookback_days": cfg.digest.lookback_days,
+            "data_dir": app.data_dir.display().to_string(),
+        }
+    })))
+}
+
+async fn list_runs(State(app): State<AppRef>) -> R<Json<Value>> {
+    let rows = app
+        .db
+        .with(|c| {
+            let mut st = c.prepare(
+                "SELECT id, trigger, started_at, finished_at, status, sources_ok, sources_failed, new_items, digest_id, error
+                 FROM runs ORDER BY started_at DESC LIMIT 30",
+            )?;
+            let v = st
+                .query_map([], |r| {
+                    Ok(json!({"id": r.get::<_, String>(0)?, "trigger": r.get::<_, String>(1)?, "started_at": r.get::<_, String>(2)?,
+                        "finished_at": r.get::<_, Option<String>>(3)?, "status": r.get::<_, String>(4)?,
+                        "sources_ok": r.get::<_, i64>(5)?, "sources_failed": r.get::<_, i64>(6)?, "new_items": r.get::<_, i64>(7)?,
+                        "digest_id": r.get::<_, Option<String>>(8)?, "error": r.get::<_, Option<String>>(9)?}))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(v)
+        })
+        .map_err(ise)?;
+    Ok(Json(json!(rows)))
+}
+
+#[derive(Deserialize)]
+struct RunReq {
+    #[serde(default)]
+    submit: bool,
+    #[serde(default)]
+    wait: bool,
+}
+
+/// Starts a fetch-and-compile run. `wait: true` blocks until it finishes
+/// (handy for Power Automate); otherwise it returns at once.
+async fn start_run(State(app): State<AppRef>, headers: HeaderMap, body: Option<Json<RunReq>>) -> R<Response> {
+    let req = body.map(|b| b.0).unwrap_or(RunReq { submit: false, wait: false });
+    let who = format!("manual:{}", actor(&headers));
+    if req.wait {
+        let s = pipeline::run(&app, &who, req.submit).await?;
+        return Ok(Json(json!(s)).into_response());
+    }
+    if app.run_lock.try_lock().is_err() {
+        return Err(AppError::Conflict("a run is already in progress".into()));
+    }
+    let app2 = app.clone();
+    tokio::spawn(async move {
+        if let Err(e) = pipeline::run(&app2, &who, req.submit).await {
+            tracing::error!("run failed: {e}");
+        }
+    });
+    Ok((StatusCode::ACCEPTED, Json(json!({"started": true}))).into_response())
+}
+
+// ----- sources ---------------------------------------------------------------
+
+async fn list_sources(State(app): State<AppRef>) -> R<Json<Value>> {
+    Ok(Json(json!(sources::list(&app.db).map_err(ise)?)))
+}
+
+async fn save_source(State(app): State<AppRef>, headers: HeaderMap, Json(s): Json<SourceInput>) -> R<Json<Value>> {
+    s.validate().map_err(|e| AppError::BadRequest(format!("{e:#}")))?;
+    sources::upsert(&app.db, &s, &actor(&headers)).map_err(ise)?;
+    Ok(Json(json!(sources::get(&app.db, &s.id).map_err(ise)?)))
+}
+
+async fn delete_source(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
+    sources::delete(&app.db, &id, &actor(&headers)).map_err(|e| AppError::NotFound(format!("{e:#}")))?;
+    Ok(Json(json!({"deleted": id})))
+}
+
+async fn test_source(State(app): State<AppRef>, Json(s): Json<SourceInput>) -> R<Json<Value>> {
+    s.validate().map_err(|e| AppError::BadRequest(format!("{e:#}")))?;
+    let out = fetch::preview(&app.http, &s).await;
+    Ok(Json(json!(out)))
+}
+
+// ----- digests -----------------------------------------------------------------
+
+async fn list_digests(State(app): State<AppRef>) -> R<Json<Value>> {
+    let list: Vec<Value> = hitl::list(&app, 60)?
+        .into_iter()
+        .map(|d| {
+            json!({"id": d.id, "revision": d.revision, "status": d.status, "subject": d.subject, "included": d.included,
+                   "total": d.total, "created_at": d.created_at, "decided_by": d.decided_by, "sent_at": d.sent_at,
+                   "digest_sha256": d.digest_sha256})
+        })
+        .collect();
+    Ok(Json(json!(list)))
+}
+
+async fn compile_now(State(app): State<AppRef>, headers: HeaderMap) -> R<Json<Value>> {
+    let id = pipeline::compile(&app, None, &actor(&headers))?;
+    Ok(Json(json!(hitl::get(&app, &id)?)))
+}
+
+async fn get_digest(State(app): State<AppRef>, Path(id): Path<String>) -> R<Json<Value>> {
+    let d = hitl::get(&app, &id)?;
+    let (dispatches, audit) = app
+        .db
+        .with(|c| {
+            let mut st = c.prepare("SELECT stage, channel, recipients, status, detail, at FROM dispatches WHERE digest_id = ?1 ORDER BY at")?;
+            let disp = st
+                .query_map([&id], |r| {
+                    Ok(json!({"stage": r.get::<_, String>(0)?, "channel": r.get::<_, String>(1)?, "recipients": r.get::<_, i64>(2)?,
+                              "status": r.get::<_, String>(3)?, "detail": r.get::<_, String>(4)?, "at": r.get::<_, String>(5)?}))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut st = c.prepare("SELECT at, actor, action, detail FROM audit_log WHERE digest_id = ?1 ORDER BY id")?;
+            let aud = st
+                .query_map([&id], |r| {
+                    Ok(json!({"at": r.get::<_, String>(0)?, "actor": r.get::<_, String>(1)?, "action": r.get::<_, String>(2)?, "detail": r.get::<_, String>(3)?}))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((disp, aud))
+        })
+        .map_err(ise)?;
+    let mut v = json!(d);
+    v["dispatches"] = json!(dispatches);
+    v["audit"] = json!(audit);
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct PreviewQ {
+    audience: Option<String>,
+    format: Option<String>,
+}
+
+async fn preview_digest(State(app): State<AppRef>, Path(id): Path<String>, Query(q): Query<PreviewQ>) -> R<Response> {
+    let d = hitl::get(&app, &id)?;
+    let aud = if q.audience.as_deref() == Some("review") { Audience::Review } else { Audience::Client };
+    if q.format.as_deref() == Some("text") {
+        return Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], render_text(&d.payload, aud, None)).into_response());
+    }
+    Ok(Html(render_html(&d.payload, aud, None)).into_response())
+}
+
+#[derive(Deserialize)]
+struct ToggleReq {
+    included: bool,
+}
+
+async fn toggle_item(State(app): State<AppRef>, headers: HeaderMap, Path((id, item_id)): Path<(String, i64)>, Json(b): Json<ToggleReq>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::set_item_included(&app, &id, item_id, b.included, &actor(&headers))?)))
+}
+
+#[derive(Deserialize)]
+struct NoteReq {
+    note: String,
+}
+
+async fn set_note(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>, Json(b): Json<NoteReq>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::set_note(&app, &id, &b.note, &actor(&headers))?)))
+}
+
+async fn submit(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::submit(&app, &id, &actor(&headers)).await?)))
+}
+
+async fn recall(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::recall(&app, &id, &actor(&headers))?)))
+}
+
+async fn resend_review(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::send_review_requests(&app, &id, &actor(&headers)).await?)))
+}
+
+#[derive(Deserialize)]
+struct DecisionReq {
+    decision: String,
+    digest_sha256: String,
+    reviewer: String,
+    #[serde(default)]
+    note: String,
+}
+
+/// In-app or Power Automate decision. The caller must echo the hash it reviewed.
+async fn decide(State(app): State<AppRef>, Path(id): Path<String>, Json(b): Json<DecisionReq>) -> R<Json<Value>> {
+    let dec = Decision::parse(&b.decision).ok_or_else(|| AppError::BadRequest("decision must be 'approve' or 'reject'".into()))?;
+    Ok(Json(json!(hitl::decide(&app, &id, &b.digest_sha256, dec, &b.reviewer, &b.note, "api", None).await?)))
+}
+
+async fn release(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::release(&app, &id, &actor(&headers)).await?)))
+}
+
+async fn mark_forwarded(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::mark_forwarded(&app, &id, &actor(&headers))?)))
+}
+
+async fn revise(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
+    let new_id = hitl::revise(&app, &id, &actor(&headers))?;
+    Ok(Json(json!(hitl::get(&app, &new_id)?)))
+}
+
+// ----- recipients ------------------------------------------------------------
+
+async fn list_recipients(State(app): State<AppRef>) -> R<Json<Value>> {
+    Ok(Json(json!(recipients::list(&app.db).map_err(ise)?)))
+}
+
+#[derive(Deserialize)]
+struct AddRecipients {
+    role: String,
+    text: String,
+}
+
+async fn add_recipients(State(app): State<AppRef>, headers: HeaderMap, Json(b): Json<AddRecipients>) -> R<Json<Value>> {
+    let r = recipients::add_bulk(&app.db, &b.role, &b.text, &actor(&headers)).map_err(|e| AppError::BadRequest(format!("{e:#}")))?;
+    Ok(Json(json!(r)))
+}
+
+#[derive(Deserialize)]
+struct UpdateRecipient {
+    active: bool,
+}
+
+async fn update_recipient(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<i64>, Json(b): Json<UpdateRecipient>) -> R<Json<Value>> {
+    recipients::set_active(&app.db, id, b.active, &actor(&headers)).map_err(|e| AppError::NotFound(format!("{e:#}")))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn delete_recipient(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<i64>) -> R<Json<Value>> {
+    recipients::delete(&app.db, id, &actor(&headers)).map_err(|e| AppError::NotFound(format!("{e:#}")))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct TestMail {
+    to: String,
+}
+
+async fn test_mail(State(app): State<AppRef>, Json(b): Json<TestMail>) -> R<Json<Value>> {
+    let to = vec![b.to.trim().to_string()];
+    let html = "<p style=\"font-family:Arial\">This is a test message from Digent. Mail settings work.</p>";
+    let r = mailer::send(
+        &app.cfg,
+        &app.data_dir,
+        &mailer::Outgoing { to: &to, bcc: &[], subject: "Digent test message", html, text: "This is a test message from Digent. Mail settings work." },
+    )
+    .await
+    .map_err(|e| AppError::BadRequest(format!("{e:#}")))?;
+    Ok(Json(json!({"result": r})))
+}
+
+async fn audit_log(State(app): State<AppRef>) -> R<Json<Value>> {
+    let rows = app
+        .db
+        .with(|c| {
+            let mut st = c.prepare("SELECT at, actor, action, digest_id, detail FROM audit_log ORDER BY id DESC LIMIT 300")?;
+            let v = st
+                .query_map([], |r| {
+                    Ok(json!({"at": r.get::<_, String>(0)?, "actor": r.get::<_, String>(1)?, "action": r.get::<_, String>(2)?,
+                              "digest_id": r.get::<_, Option<String>>(3)?, "detail": r.get::<_, String>(4)?}))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(v)
+        })
+        .map_err(ise)?;
+    Ok(Json(json!(rows)))
+}
+
+// ----- senior review page (token in the URL is the credential) ---------------
+
+#[derive(Deserialize)]
+struct ReviewQ {
+    decision: Option<String>,
+}
+
+fn page(title: &str, body: &str) -> Html<String> {
+    Html(format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>{}</title><link rel=\"stylesheet\" href=\"/app.css\"></head><body class=\"review-body\"><main class=\"review\">{}</main></body></html>",
+        esc(title),
+        body
+    ))
+}
+
+async fn review_page(State(app): State<AppRef>, Path(token): Path<String>, Query(q): Query<ReviewQ>) -> Response {
+    let info = match hitl::inspect_token(&app, &token) {
+        Ok(i) => i,
+        Err(e) => return (StatusCode::NOT_FOUND, page("Review link", &format!("<h1>Review link</h1><p class=\"notice bad\">{}</p>", esc(&e.to_string())))).into_response(),
+    };
+    let d = match hitl::get(&app, &info.digest_id) {
+        Ok(d) => d,
+        Err(e) => return e.into_response(),
+    };
+    let preview = render_html(&d.payload, Audience::Review, None).replacen("<head>", "<head><base target=\"_blank\">", 1);
+    let pre = q.decision.as_deref().and_then(Decision::parse);
+    let form = if let Some(problem) = &info.problem {
+        format!("<p class=\"notice bad\">{}</p>", esc(problem))
+    } else {
+        format!(
+            "<form method=\"post\" class=\"decision\">\
+               <input type=\"hidden\" name=\"digest_sha256\" value=\"{sha}\">\
+               <fieldset><legend>Your decision</legend>\
+                 <label class=\"choice\"><input type=\"radio\" name=\"decision\" value=\"approve\" {a}> Approve and release to clients</label>\
+                 <label class=\"choice\"><input type=\"radio\" name=\"decision\" value=\"reject\" {r}> Reject and return to the office</label>\
+                 <label for=\"note\">Comments <span class=\"muted\">(required when rejecting)</span></label>\
+                 <textarea id=\"note\" name=\"note\" rows=\"4\" maxlength=\"4000\"></textarea>\
+                 <button type=\"submit\" class=\"btn primary\">Record decision</button>\
+               </fieldset>\
+               <p class=\"muted small\">Signed in by link as {who}. Version {short}. The link works once and expires {exp}.</p>\
+             </form>",
+            sha = esc(&d.digest_sha256),
+            a = if pre == Some(Decision::Approve) { "checked" } else { "" },
+            r = if pre == Some(Decision::Reject) { "checked" } else { "" },
+            who = esc(&info.reviewer),
+            short = &d.digest_sha256[..12],
+            exp = esc(&crate::compiler::fmt_date(&info.expires_at)),
+        )
+    };
+    page(
+        "Review digest",
+        &format!(
+            "<header class=\"review-head\"><div class=\"brand\">Digent</div><h1>{}</h1>\
+             <p class=\"muted\">{} item(s) will go to clients. Held-back items and portals that could not be read are listed in the draft below.</p></header>\
+             {form}<section class=\"preview-frame\"><iframe title=\"Digest preview\" sandbox=\"allow-popups allow-popups-to-escape-sandbox\" srcdoc=\"{}\"></iframe></section>",
+            esc(&d.subject),
+            d.included,
+            esc(&preview)
+        ),
+    )
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct ReviewForm {
+    decision: Option<String>,
+    digest_sha256: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn review_submit(State(app): State<AppRef>, Path(token): Path<String>, Form(f): Form<ReviewForm>) -> Response {
+    let back = format!("<p><a href=\"/review/{}\">Back to the draft</a></p>", esc(&token));
+    let Some(dec) = f.decision.as_deref().and_then(Decision::parse) else {
+        return (StatusCode::BAD_REQUEST, page("Review", &format!("<h1>Choose approve or reject</h1>{back}"))).into_response();
+    };
+    let info = match hitl::inspect_token(&app, &token) {
+        Ok(i) if i.usable => i,
+        Ok(i) => return (StatusCode::CONFLICT, page("Review", &format!("<h1>Not recorded</h1><p class=\"notice bad\">{}</p>", esc(i.problem.as_deref().unwrap_or(""))))).into_response(),
+        Err(e) => return (StatusCode::NOT_FOUND, page("Review", &format!("<h1>Not recorded</h1><p class=\"notice bad\">{}</p>", esc(&e.to_string())))).into_response(),
+    };
+    match hitl::decide(&app, &info.digest_id, &f.digest_sha256, dec, &info.reviewer, &f.note, "email link", Some(&token)).await {
+        Ok(out) => {
+            let mut extra = String::new();
+            if let Some(rep) = &out.release {
+                if !rep.failed.is_empty() {
+                    extra = format!("<p class=\"notice bad\">Some deliveries failed: {}</p>", esc(&rep.failed.join("; ")));
+                }
+            }
+            page(
+                "Decision recorded",
+                &format!(
+                    "<h1>{}</h1><p class=\"notice good\">{}</p>{extra}<p class=\"muted\">Recorded for {} at {} (UTC). You can close this page.</p>",
+                    if dec == Decision::Approve { "Approved" } else { "Rejected" },
+                    esc(&out.next_step),
+                    esc(&info.reviewer),
+                    crate::db::now_utc()
+                ),
+            )
+            .into_response()
+        }
+        Err(e) => {
+            let code = match e {
+                AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
+                AppError::Forbidden(_) => StatusCode::FORBIDDEN,
+                AppError::NotFound(_) => StatusCode::NOT_FOUND,
+                AppError::Conflict(_) => StatusCode::CONFLICT,
+                AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            (code, page("Review", &format!("<h1>Not recorded</h1><p class=\"notice bad\">{}</p>{back}", esc(&e.to_string())))).into_response()
+        }
+    }
+}
