@@ -1,19 +1,44 @@
-# docker compose up -d   then open http://localhost:8080
-# First start writes /config/digent.toml and sources.toml into ./digent-config.
-# Edit digent.toml there: set server.bind = "0.0.0.0:8080" and server.public_url to an
-# address the seniors can open, then `docker compose restart`.
+# Digent with Docker Compose.
+#
+#   cp .env.example .env        # fill in DIGENT_API_KEY at least
+#   docker compose up -d        # then open http://localhost:8080
+#
+# The first start writes digent.toml and sources.toml into ./digent-config.
+# Set DIGENT_PUBLIC_URL in .env to an address the seniors can open (for example
+# http://192.168.1.20:8080); review links in emails use it. Other settings
+# (SMTP, schedule, recipients) live in digent-config/digent.toml; after editing
+# it, run: docker compose restart
+#
+# Image: built by the Release workflow on every v* tag. The repository is
+# private, so the image is private too: run `docker login ghcr.io` with a GitHub
+# token that has read:packages first, or build locally with `docker compose build`.
 services:
   digent:
-    image: ghcr.io/OWNER/digent:latest   # replace OWNER with the GitHub account, or delete this line to build locally
+    image: ghcr.io/iconexeaitest/digent:${DIGENT_VERSION:-latest}
     build: .
+    container_name: digent
     restart: unless-stopped
     ports:
       - "8080:8080"
     volumes:
-      - ./digent-config:/config
+      - ./digent-config:/config          # digent.toml, sources.toml, data/ (SQLite, snapshots, mail outbox)
     environment:
       TZ: Asia/Kolkata
-      # Required when binding 0.0.0.0. Generate one: openssl rand -hex 24
+      DIGENT_NO_BROWSER: "1"
+      DIGENT_BIND: 0.0.0.0:8080                      # listen on all interfaces inside the container
+      DIGENT_PUBLIC_URL: ${DIGENT_PUBLIC_URL:-http://localhost:8080}
+      # Required when Digent listens on 0.0.0.0. Generate one: openssl rand -hex 24
       DIGENT_API_KEY: ${DIGENT_API_KEY:?set DIGENT_API_KEY in .env}
+      # SMTP password, used when [smtp] transport = "smtp"
       DIGENT_SMTP_PASSWORD: ${DIGENT_SMTP_PASSWORD:-}
+      # Power Automate "When an HTTP request is received" URL (optional)
       DIGENT_PA_WEBHOOK_URL: ${DIGENT_PA_WEBHOOK_URL:-}
+      # Google Drive archive through your Apps Script web app (optional, docs/GOOGLE_DRIVE.md)
+      DIGENT_GAS_URL: ${DIGENT_GAS_URL:-}
+      DIGENT_GAS_SECRET: ${DIGENT_GAS_SECRET:-}
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ok <&3"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

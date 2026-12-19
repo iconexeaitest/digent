@@ -24,8 +24,8 @@ jobs:
         run: |
           mkdir pkg
           cp target/${{ matrix.target }}/release/${{ matrix.bin }} pkg/
-          cp digent.example.toml sources.toml README.md LICENSE-MIT pkg/
-          cp -r docs pkg/
+          cp digent.example.toml sources.toml knowledge.toml README.md LICENSE-MIT docker-compose.yml .env.example pkg/
+          cp -r docs integrations certs pkg/
           cd pkg
           if [[ "${{ matrix.archive }}" == *.zip ]]; then 7z a ../${{ matrix.archive }} .; else tar czf ../${{ matrix.archive }} .; fi
       - uses: softprops/action-gh-release@v2

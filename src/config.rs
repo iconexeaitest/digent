@@ -248,7 +248,20 @@ pub struct SeedRecipients {
 }
 
 impl Config {
+    /// Loads the file, then applies DIGENT_BIND and DIGENT_PUBLIC_URL if set
+    /// (handy in Docker, where the listener must be 0.0.0.0 from the first start).
     pub fn load(path: &Path) -> Result<(Self, PathBuf)> {
+        let (mut cfg, base) = Self::load_file(path)?;
+        if let Some(b) = env_nonempty("DIGENT_BIND") {
+            cfg.server.bind = b;
+        }
+        if let Some(u) = env_nonempty("DIGENT_PUBLIC_URL") {
+            cfg.server.public_url = u;
+        }
+        Ok((cfg, base))
+    }
+
+    fn load_file(path: &Path) -> Result<(Self, PathBuf)> {
         let base = path
             .parent()
             .map(Path::to_path_buf)

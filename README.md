@@ -49,11 +49,12 @@ Keep it running: leave the window open, or start it at logon with Task Scheduler
 ## Quick start: Docker
 
 ```bash
-cp .env.example .env          # set DIGENT_API_KEY (and SMTP password if used)
-docker compose up -d
+cp .env.example .env          # set DIGENT_API_KEY and DIGENT_PUBLIC_URL
+docker login ghcr.io          # the image is private while the repository is
+docker compose up -d          # open http://localhost:8080
 ```
 
-The first start writes `digent-config/digent.toml`. Edit it: set `server.bind = "0.0.0.0:8080"` and set `server.public_url` to an address your seniors can open, then run `docker compose restart`. Binding to a network address without `DIGENT_API_KEY` is refused on purpose.
+`docker-compose.yml` runs `ghcr.io/iconexeaitest/digent` (built by the Release workflow for every `v*` tag; pin one with `DIGENT_VERSION=v0.3.0`). Use `docker compose build` to build it locally instead. Inside the container Digent listens on `0.0.0.0:8080` (`DIGENT_BIND`), which is why `DIGENT_API_KEY` is required. `DIGENT_PUBLIC_URL` is the address written into review links, so set it to one your seniors can open. Configuration and data live in `./digent-config`: edit `digent.toml` there for SMTP, schedule and recipients, then `docker compose restart`.
 
 ## Build from source
 
