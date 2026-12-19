@@ -33,6 +33,12 @@ client_channel = "email"       # email | power_automate | both
 section_order = ["GST", "Income Tax", "Customs", "Corporate Laws", "RBI / FEMA", "SEBI", "ICAI"]
 disclaimer = "Titles and links are reproduced as published on the official portals. Read the source document before acting on any item."
 
+[fetch]
+# PEM file of extra CA/intermediate certificates to trust when reading portals.
+# CBIC (taxinformation.cbic.gov.in) serves an incomplete chain; Windows fills the
+# gap itself, Linux and Docker do not. See README, "CBIC on Linux and Docker".
+extra_ca_file = ""
+
 [smtp]
 transport = "file"             # file = write .eml files to data/mail-outbox (safe first run); smtp = really send
 host = "smtp.gmail.com"        # Outlook/M365: smtp.office365.com ; Zoho: smtp.zoho.in
@@ -48,6 +54,9 @@ client_batch_size = 1          # 1 = one email per client; e.g. 50 = BCC batches
 webhook_url_env = "DIGENT_PA_WEBHOOK_URL"   # Power Automate "When an HTTP request is received" URL
 outbox_dir = ""                             # optional folder (e.g. OneDrive) for file-triggered flows
 api_key_env = "DIGENT_API_KEY"              # protects /api when set
+# Google Drive archive through your own Apps Script web app (docs/GOOGLE_DRIVE.md).
+apps_script_url_env = "DIGENT_GAS_URL"
+apps_script_secret_env = "DIGENT_GAS_SECRET"
 
 [recipients]
 # Used once, on first start. Manage the lists in the app afterwards.

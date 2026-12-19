@@ -5,7 +5,8 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY ui ./ui
-COPY digent.example.toml sources.toml ./
+COPY digent.example.toml sources.toml knowledge.toml ./
+COPY certs ./certs
 RUN cargo build --release --locked
 
 # ---- run ----

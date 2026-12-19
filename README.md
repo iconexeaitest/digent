@@ -6,9 +6,12 @@ It is built around one principle: **a human approves every client email.** The a
 
 ```
  Portals ──▶ Fetch workers ──▶ Compiler ──▶ Senior review ──▶ Clients
- (RSS/HTML)   (parallel, honest   (no AI, no      (email link,     (SMTP or
-              about blocks)       generated text)  app, or Power    Power Automate)
-                                                   Automate)
+ (RSS, HTML,  (parallel, honest   (no AI, no      (email link,     (SMTP or
+  JSON APIs)   about blocks)      generated text)  app, or Power    Power Automate)
+                                                   Automate)            │
+                                                                        ▼
+                                                              Google Drive archive
+                                                              (your Apps Script)
 ```
 
 - **One file, no runtime.** A single Rust binary that serves its own web UI and keeps its data in SQLite. It runs on Windows (`digent.exe`), Linux, macOS and Docker.
@@ -16,12 +19,18 @@ It is built around one principle: **a human approves every client email.** The a
 - **Tamper-evident approvals.** Each senior decision is bound to the SHA-256 of the exact draft they saw. If the draft is edited, the review links already sent stop working. The database itself refuses changes to content after review, refuses sending without approval, and refuses edits to the audit log.
 - **Honest coverage.** If a portal blocked the request, changed its layout or needs JavaScript, the senior's copy says so. A gap is never silently skipped.
 - **Power Automate in both directions.** Digent can hand each event to a flow, and a flow can trigger runs and record approvals (for example from Teams Approvals).
+- **Google Drive archive.** A short Apps Script you deploy in your own Google account files every approved digest (HTML and PDF) by year and month and logs each step in a Sheet.
+- **Ask Digent.** A search box over every item Digent has read ("GST notifications in november", "21/2026") that also answers working questions ("what is G.S.R.", "why is MCA blocked") from an editable notes file. No AI service; nothing leaves the PC.
 
-| Senior's review email (live portal data, Dec 2026) | Senior's decision page |
+![This week](docs/images/app-home.png)
+
+| Ask: search with filters read from the question | Ask: a working answer from the notes |
 |---|---|
-| ![Review email](docs/images/review-email.png) | ![Decision page](docs/images/senior-review-page.png) |
+| ![Ask search](docs/images/app-ask-search.png) | ![Ask learn](docs/images/app-ask-learn.png) |
 
-![Operator app: draft](docs/images/app-draft.png)
+| Digest with client preview (live data, 19 Dec 2026) | What clients receive |
+|---|---|
+| ![Digest](docs/images/app-digest.png) | ![Client email](docs/images/review-email.png) |
 
 ---
 
@@ -73,6 +82,8 @@ The review email contains the digest exactly as clients will see it, plus a tabl
 - `hold`: approval is recorded, and the office presses *Release to clients*.
 - `record_only`: the senior forwards the email personally, and the office marks it as forwarded.
 
+**Portals Digent cannot read.** MCA and parts of the Income Tax Department site refuse automated requests. They stay in the coverage table as Blocked, and the office uses **Add item by hand** on the draft to include what it finds there. Hand-entered items carry over, are claimed on approval and are searchable like any other.
+
 **First run and "what counts as new".** The first time Digent reads a page, everything already listed counts as history, except items whose own date falls inside the current week. Later runs report anything not seen before. A source whose URL changes takes a fresh baseline. Items that are not approved (for example a rejected week) roll into the next draft for up to 31 days.
 
 ## Mail settings
@@ -103,10 +114,47 @@ See [docs/POWER_AUTOMATE.md](docs/POWER_AUTOMATE.md) for step-by-step flows:
 
 Sources are seeded once from `sources.toml`. After that, you manage them on the **Sources** tab, where **Test** shows exactly what would be extracted, without saving anything.
 
-- Prefer `kind = "rss"` wherever a portal offers a feed (RBI and SEBI do). Feeds rarely break.
-- For a web page, the automatic mode keeps links that read like regulatory documents or point at PDFs. If it picks up menu links, set **Item selector** (for example `table tbody tr`) and filters (for example drop `tender|recruitment`).
-- Some portals (for example CBIC's taxinformation site) are JavaScript applications. Plain HTTP sees an empty page, so Digent reports **Needs feed URL** rather than pretending.
-- Digent identifies itself with an honest User-Agent and makes one request per source per run. It does not get around CAPTCHAs, firewalls or logins.
+### What was tested live (19 Dec 2026)
+
+Each portal was opened and the way its page gets its data was traced. The source type follows from that.
+
+| Portal | How the page gets its data | Digent source | Result |
+|---|---|---|---|
+| CBIC (taxinformation.cbic.gov.in) | Angular app calling a JSON API: `/api/cbic-notification-msts/fetchNotificationByCategory/<tax>/<series>`, `/api/cbic-circular-msts/fetchAllCircularsByTaxId/<tax>`, `/api/cbic-instruction-msts` | `json`, one per series: Central Tax, Central Tax (Rate), Integrated Tax, Integrated Tax (Rate), GST circulars, GST instructions. Customs tariff, non-tariff and circulars ship disabled | Read: 529, 222, 37, 234, 282 and 44 rows. Newest Central Tax: 08/2026 of 25-11-2026 |
+| GST portal (gst.gov.in) | News page loads `/fomessage/newsupdates` (JSON) | `json` | Read: 20 advisories |
+| SEBI | Server-rendered circular listing (date, title, link) | `html` with `table#sample_1 tbody tr` | Read: 25 circulars. The RSS feed mixes in enforcement orders, so it ships disabled |
+| Income Tax e-Filing | Server-rendered Drupal list | `html` with `div.view-content .views-row` | Read: 10 items with notification numbers |
+| Income Tax Department (incometaxindia.gov.in) | Not reachable for automated requests in testing | disabled | e-Filing news carries the same CBDT notifications |
+| RBI | Official RSS | `rss` | Read |
+| MCA | Akamai answers HTTP 403 to every automated client, headless browsers included | `html`, kept enabled so it shows as Blocked | Add MCA items by hand; the Gazette of India (egazette.gov.in) is the lawful source to automate later |
+
+### Source types
+
+- `rss`: a feed. Use one wherever a portal offers it.
+- `json`: the data endpoint a portal's own page calls. Map the fields in `[sources.json]`: `items` (path to the list), `title`, `date`, `reference`, `url` and `filter`. Templates take `{field}`, `{nested.field}` or `{first|fallback}`; a filter such as `isActive!=N; tax.id=1000001` keeps only matching rows. CBIC returns its whole history on every call; Digent records it as history on the first read and reports only what appears later.
+- `html`: a listing page. Set **Item selector** for the rows; without it a heuristic keeps links that read like regulatory documents or point at PDFs.
+
+Digent identifies itself with an honest User-Agent and makes one request per source per run. It does not get around CAPTCHAs, firewalls or logins.
+
+### CBIC on Linux and Docker
+
+CBIC's server sends its own certificate but not the Sectigo intermediate that links it to a trusted root. Windows fetches the missing certificate by itself; OpenSSL does not. Digent ships that intermediate (`certs/`, verified against the Sectigo R46 root, valid to 2036) and adds it to its HTTP client, so CBIC works everywhere with full TLS checks. For another portal with the same fault, set `[fetch] extra_ca_file` to a PEM file.
+
+## Ask Digent
+
+The box at the top of every page. It reads a question in three ways:
+
+| You type | Digent does |
+|---|---|
+| `what is pending`, `last run`, `status` | Summary of drafts, reviews, the last run and portals that were not read |
+| `what is G.S.R.`, `difference between notification and circular`, `why is MCA blocked`, `how do I approve` | Answer from `knowledge.toml` |
+| `GST notifications in november`, `RBI last 30 days`, `21/2026`, `e-invoice` | Full-text search (SQLite FTS5) over every item read, with regulator, period, document type and reference number taken from the question |
+
+Questions it cannot answer are listed on the Ask page. To add or correct an answer, copy `knowledge.toml` into the data folder and edit it; an entry with the same `id` replaces the built-in one.
+
+## Google Drive
+
+[docs/GOOGLE_DRIVE.md](docs/GOOGLE_DRIVE.md) walks through deploying `integrations/google-apps-script/Code.gs` as a web app in your own Google account. Set `DIGENT_GAS_URL` (the web app URL) and `DIGENT_GAS_SECRET` (any long random string, also saved in the script's properties). Digent then posts review requests, decisions and releases; the script saves each approved digest as HTML and PDF in `Digent/<year>/<month>/` and logs every event in a "Digent log" Sheet. A Drive failure is logged on the digest but never holds up a client release.
 
 ## API
 
@@ -121,6 +169,8 @@ Every endpoint is under `/api`. When `DIGENT_API_KEY` is set, send it as `X-Api-
 | POST | `/api/digests/{id}/submit` · `/recall` · `/resend-review` | Review lifecycle |
 | POST | `/api/digests/{id}/decision` | `{"decision":"approve\|reject","digest_sha256":"…","reviewer":"…","note":"…"}` |
 | POST | `/api/digests/{id}/release` · `/mark-forwarded` · `/revise` | After the decision |
+| POST | `/api/digests/{id}/items` | Add an item by hand to a Draft: `{"category","title","url","reference","published"}` |
+| POST | `/api/ask` · GET `/api/ask/unanswered` · `/api/ask/knowledge` | Ask Digent |
 | GET/POST/DELETE | `/api/sources`, `/api/sources/test`, `/api/recipients` | Configuration |
 | GET | `/api/audit` · `/healthz` | Audit trail · liveness |
 
@@ -141,7 +191,12 @@ Everything lives in the `data` folder: `digent.db` (SQLite), `snapshots/` (a raw
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): components, the state machine and the safeguards
 - [docs/POWER_AUTOMATE.md](docs/POWER_AUTOMATE.md): flow recipes
+- [docs/GOOGLE_DRIVE.md](docs/GOOGLE_DRIVE.md): Drive archive through Apps Script
 - [docs/PROTOTYPE_EVALUATION.md](docs/PROTOTYPE_EVALUATION.md): what went wrong in the first prototype and how this version fixes it
+
+## Credits
+
+The CBIC API paths were first documented by [vimarsh244/vidhikosh](https://github.com/vimarsh244/vidhikosh). The Sectigo intermediate's identity was cross-checked with the note in [Italian-Builders-Org/DoveVannoINostriSoldi](https://github.com/Italian-Builders-Org/DoveVannoINostriSoldi), which ran into the same missing-certificate problem on another site.
 
 ## License
 

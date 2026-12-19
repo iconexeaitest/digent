@@ -60,6 +60,10 @@ pub fn router(app: AppRef) -> Router {
         .route("/digests/compile", post(compile_now))
         .route("/digests/{id}", get(get_digest))
         .route("/digests/{id}/preview", get(preview_digest))
+        .route("/ask", post(ask))
+        .route("/ask/unanswered", get(ask_unanswered))
+        .route("/ask/knowledge", get(ask_knowledge))
+        .route("/digests/{id}/items", post(add_item))
         .route("/digests/{id}/items/{item_id}", post(toggle_item))
         .route("/digests/{id}/note", post(set_note))
         .route("/digests/{id}/submit", post(submit))
@@ -140,7 +144,7 @@ async fn status(State(app): State<AppRef>) -> R<Json<Value>> {
                 .ok();
             let n = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
             let counts = json!({
-                "sources": n("SELECT COUNT(*) FROM sources WHERE enabled = 1"),
+                "sources": n("SELECT COUNT(*) FROM sources WHERE enabled = 1 AND kind != 'manual'"),
                 "items": n("SELECT COUNT(*) FROM items WHERE baseline = 0"),
                 "seniors": n("SELECT COUNT(*) FROM recipients WHERE role = 'senior' AND active = 1"),
                 "clients": n("SELECT COUNT(*) FROM recipients WHERE role = 'client' AND active = 1"),
@@ -173,6 +177,9 @@ async fn status(State(app): State<AppRef>) -> R<Json<Value>> {
             "power_automate_webhook": cfg.webhook_url().is_some(),
             "power_automate_folder": cfg.automation.outbox_dir,
             "api_key_required": cfg.api_key().is_some(),
+            "drive_url_set": cfg.apps_script_url().is_some(),
+            "drive_secret_set": cfg.apps_script_secret().is_some(),
+            "extra_ca_file": cfg.fetch.extra_ca_file,
             "review_link_valid_hours": cfg.digest.review_link_valid_hours,
             "lookback_days": cfg.digest.lookback_days,
             "data_dir": app.data_dir.display().to_string(),
@@ -322,6 +329,27 @@ struct ToggleReq {
 
 async fn toggle_item(State(app): State<AppRef>, headers: HeaderMap, Path((id, item_id)): Path<(String, i64)>, Json(b): Json<ToggleReq>) -> R<Json<Value>> {
     Ok(Json(json!(hitl::set_item_included(&app, &id, item_id, b.included, &actor(&headers))?)))
+}
+
+#[derive(Deserialize)]
+struct AskReq {
+    q: String,
+}
+
+async fn ask(State(app): State<AppRef>, headers: HeaderMap, Json(b): Json<AskReq>) -> R<Json<Value>> {
+    Ok(Json(json!(crate::bot::ask(&app, &b.q, &actor(&headers))?)))
+}
+
+async fn ask_unanswered(State(app): State<AppRef>) -> R<Json<Value>> {
+    Ok(Json(json!(crate::bot::unanswered(&app)?)))
+}
+
+async fn ask_knowledge(State(app): State<AppRef>) -> R<Json<Value>> {
+    Ok(Json(json!(crate::bot::knowledge(&app))))
+}
+
+async fn add_item(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>, Json(b): Json<hitl::ManualItem>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::add_manual_item(&app, &id, &b, &actor(&headers))?)))
 }
 
 #[derive(Deserialize)]

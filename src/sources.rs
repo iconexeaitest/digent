@@ -26,6 +26,25 @@ pub struct SourceInput {
     pub enabled: bool,
     #[serde(default)]
     pub notes: String,
+    /// JSON sources: where the list is and how to read each row.
+    #[serde(default)]
+    pub json: JsonMap,
+}
+
+/// Field mapping for `kind = "json"`. Templates use `{field}` or `{a.b}`;
+/// `{a|b}` takes the first non-empty field.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct JsonMap {
+    /// Dot path to the array of rows; empty when the response itself is the array.
+    pub items: String,
+    pub title: String,
+    /// Field holding the date (any common Indian or ISO format).
+    pub date: String,
+    pub reference: String,
+    pub url: String,
+    /// Conditions joined by ';', each `path=value` or `path!=value`.
+    pub filter: String,
 }
 
 fn default_kind() -> String {
@@ -65,8 +84,11 @@ impl SourceInput {
         if !matches!(u.scheme(), "http" | "https") {
             bail!("source url must be http or https");
         }
-        if !matches!(self.kind.as_str(), "rss" | "html") {
-            bail!("source kind must be 'rss' or 'html'");
+        if !matches!(self.kind.as_str(), "rss" | "html" | "json") {
+            bail!("source kind must be 'rss', 'html' or 'json'");
+        }
+        if self.kind == "json" && self.json.title.trim().is_empty() {
+            bail!("a JSON source needs a title template, e.g. {{title}}");
         }
         for sel in [&self.item_selector, &self.link_selector] {
             if !sel.trim().is_empty() {
@@ -96,6 +118,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Source> {
             exclude_pattern: r.get("exclude_pattern")?,
             enabled: r.get::<_, i64>("enabled")? == 1,
             notes: r.get("notes")?,
+            json: serde_json::from_str(&r.get::<_, String>("options")?).unwrap_or_default(),
         },
         baseline_done: r.get::<_, i64>("baseline_done")? == 1,
         last_run_at: r.get("last_run_at")?,
@@ -134,9 +157,56 @@ pub fn seed_from_file(db: &Db, path: &Path) -> Result<usize> {
     Ok(n)
 }
 
+/// Source ids that shipped with 0.2.0, before default ids were tracked.
+const IDS_V020: &[&str] = &[
+    "rbi-notifications", "rbi-press", "sebi", "it-efiling-news", "it-notifications", "it-circulars",
+    "gst-portal-news", "cbic-gst-central-tax", "mca-notifications", "icai-announcements",
+];
+
+/// Adds default sources introduced by a newer Digent version, once each. A default
+/// the office has already seen (and perhaps deleted) is never added back.
+/// Returns the names added.
+/// `fresh_install`: the sources file was seeded in this start, so nothing is added.
+pub fn add_new_defaults(db: &Db, defaults_toml: &str, fresh_install: bool) -> Result<Vec<String>> {
+    let file: SourcesFile = toml::from_str(defaults_toml).context("parsing built-in sources")?;
+    let (known_meta, seeded, in_db): (Option<String>, bool, Vec<String>) = db.with(|c| {
+        let k = c.query_row("SELECT value FROM meta WHERE key = 'sources_known_ids'", [], |r| r.get(0)).optional()?;
+        let seeded = c.query_row("SELECT 1 FROM meta WHERE key = 'sources_seeded'", [], |_| Ok(())).optional()?.is_some();
+        let mut st = c.prepare("SELECT id FROM sources")?;
+        let ids = st.query_map([], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        Ok((k, seeded, ids))
+    })?;
+    let mut known: std::collections::BTreeSet<String> = match &known_meta {
+        Some(j) => serde_json::from_str(j).unwrap_or_default(),
+        // Upgrade from 0.2.0: its defaults count as seen.
+        None if seeded => IDS_V020.iter().map(|s| s.to_string()).collect(),
+        None => Default::default(),
+    };
+    known.extend(in_db.iter().cloned());
+    let mut added = Vec::new();
+    for s in &file.sources {
+        if fresh_install || known.contains(&s.id) {
+            continue;
+        }
+        s.validate().with_context(|| format!("built-in source '{}'", s.id))?;
+        upsert(db, s, "upgrade")?;
+        added.push(s.name.clone());
+        known.insert(s.id.clone());
+    }
+    for s in &file.sources {
+        known.insert(s.id.clone());
+    }
+    let j = serde_json::to_string(&known)?;
+    db.with(|c| {
+        c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('sources_known_ids', ?1)", [j])?;
+        Ok(())
+    })?;
+    Ok(added)
+}
+
 pub fn list(db: &Db) -> Result<Vec<Source>> {
     db.with(|c| {
-        let mut st = c.prepare("SELECT * FROM sources ORDER BY category, name")?;
+        let mut st = c.prepare("SELECT * FROM sources WHERE kind != 'manual' ORDER BY category, name")?;
         let rows = st.query_map([], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     })
@@ -153,12 +223,13 @@ pub fn upsert(db: &Db, s: &SourceInput, actor: &str) -> Result<()> {
             c.query_row("SELECT url FROM sources WHERE id = ?1", [&s.id], |r| r.get(0)).optional()?;
         c.execute(
             "INSERT INTO sources (id, name, category, url, kind, item_selector, link_selector,
-                 include_pattern, exclude_pattern, enabled, notes, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 include_pattern, exclude_pattern, enabled, notes, created_at, options)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, category = excluded.category,
                  url = excluded.url, kind = excluded.kind, item_selector = excluded.item_selector,
                  link_selector = excluded.link_selector, include_pattern = excluded.include_pattern,
-                 exclude_pattern = excluded.exclude_pattern, enabled = excluded.enabled, notes = excluded.notes",
+                 exclude_pattern = excluded.exclude_pattern, enabled = excluded.enabled, notes = excluded.notes,
+                 options = excluded.options",
             params![
                 s.id.trim(),
                 s.name.trim(),
@@ -171,7 +242,8 @@ pub fn upsert(db: &Db, s: &SourceInput, actor: &str) -> Result<()> {
                 s.exclude_pattern.trim(),
                 s.enabled as i64,
                 s.notes.trim(),
-                now_utc()
+                now_utc(),
+                serde_json::to_string(&s.json)?
             ],
         )?;
         // A new URL means a new page: take a fresh baseline so old entries are not reported as new.
@@ -194,4 +266,51 @@ pub fn delete(db: &Db, id: &str, actor: &str) -> Result<()> {
         audit(c, actor, "source.deleted", None, id)?;
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::*;
+
+    const V3: &str = r#"
+[[sources]]
+id = "rbi-notifications"
+name = "RBI"
+category = "RBI / FEMA"
+kind = "rss"
+url = "https://www.rbi.org.in/notifications_rss.xml"
+
+[[sources]]
+id = "gstn-news"
+name = "GSTN"
+category = "GST"
+kind = "json"
+url = "https://www.gst.gov.in/fomessage/newsupdates"
+[sources.json]
+items = "data"
+title = "{title}"
+"#;
+
+    #[test]
+    fn upgrade_adds_new_defaults_once_and_respects_deletion() {
+        let db = Db::open_in_memory().unwrap();
+        // Simulate a 0.2.0 install: seeded, with rbi-notifications deleted by the office.
+        db.with(|c| {
+            c.execute("INSERT INTO meta (key, value) VALUES ('sources_seeded', 'x')", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let added = add_new_defaults(&db, V3, false).unwrap();
+        assert_eq!(added, vec!["GSTN"]);
+        assert!(get(&db, "rbi-notifications").unwrap().is_none());
+        delete(&db, "gstn-news", "t").unwrap();
+        assert!(add_new_defaults(&db, V3, false).unwrap().is_empty(), "deleted default is not added back");
+    }
+
+    #[test]
+    fn fresh_install_adds_nothing_extra() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(add_new_defaults(&db, V3, true).unwrap().is_empty());
+        assert!(list(&db).unwrap().is_empty());
+    }
 }

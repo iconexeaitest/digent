@@ -230,32 +230,39 @@ pub struct ReviewLinks {
     pub digest_sha256: String,
 }
 
-const FONT: &str = "Arial, 'Open Sans', Helvetica, sans-serif";
+const FONT: &str = "Arial, Helvetica, sans-serif";
+// Grayscale house palette; colour only for status words.
+const INK: &str = "#1A1A1A";
+const INK2: &str = "#595959";
+const RULE: &str = "#BFBFBF";
+const PANEL: &str = "#F2F2F2";
 
 pub fn render_html(p: &Payload, audience: Audience, links: Option<&ReviewLinks>) -> String {
     let mut h = String::new();
     h.push_str(&format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">\
-         <title>{}</title></head><body style=\"margin:0;padding:0;background:#f4f4f2;\">\
-         <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#f4f4f2;\"><tr><td align=\"center\" style=\"padding:24px 12px;\">\
-         <table role=\"presentation\" width=\"680\" cellpadding=\"0\" cellspacing=\"0\" style=\"max-width:680px;width:100%;background:#ffffff;border:1px solid #dcdcd6;font-family:{FONT};font-size:15px;line-height:1.5;color:#1d1d1b;\">",
+         <title>{}</title></head><body style=\"margin:0;padding:0;background:#ffffff;\">\
+         <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#ffffff;\"><tr><td align=\"center\" style=\"padding:24px 12px;\">\
+         <table role=\"presentation\" width=\"660\" cellpadding=\"0\" cellspacing=\"0\" style=\"max-width:660px;width:100%;background:#ffffff;font-family:{FONT};font-size:15px;line-height:1.55;color:{INK};text-align:left;\">",
         esc(&p.subject())
     ));
 
     if audience == Audience::Review {
-        h.push_str("<tr><td style=\"background:#fff4d6;border-bottom:1px solid #e8d9a8;padding:14px 28px;font-size:14px;\">");
-        h.push_str("<strong>Draft for your approval.</strong> Clients have not received this. ");
+        h.push_str(&format!("<tr><td style=\"background:{PANEL};padding:16px 24px;font-size:14px;\">"));
+        h.push_str("<div style=\"font-size:12px;font-weight:bold;color:#9A6B1F;letter-spacing:0.03em;\">DRAFT, AWAITING YOUR APPROVAL</div>");
+        h.push_str("<div style=\"margin-top:4px;\">Clients have not received this. ");
         h.push_str(&format!(
             "{} item(s) included, {} held back. ",
             p.included_count(),
             p.total_count() - p.included_count()
         ));
+        h.push_str("</div>");
         if let Some(l) = links {
             h.push_str(&format!(
-                "<div style=\"margin-top:12px;\">\
-                 <a href=\"{}\" style=\"display:inline-block;background:#1f5f3a;color:#ffffff;text-decoration:none;padding:9px 18px;font-weight:bold;margin-right:8px;\">Approve and release</a>\
-                 <a href=\"{}\" style=\"display:inline-block;background:#ffffff;color:#8a1c1c;border:1px solid #8a1c1c;text-decoration:none;padding:8px 18px;font-weight:bold;\">Reject with a reason</a></div>\
-                 <div style=\"margin-top:10px;font-size:12px;color:#5c5c55;\">Links expire {}. Version {}.</div>",
+                "<div style=\"margin-top:14px;\">\
+                 <a href=\"{}\" style=\"display:inline-block;background:{INK};color:#ffffff;text-decoration:none;padding:9px 18px;font-weight:bold;border:1px solid {INK};margin-right:8px;\">Approve</a>\
+                 <a href=\"{}\" style=\"display:inline-block;background:#ffffff;color:{INK};border:1px solid {INK};text-decoration:none;padding:9px 18px;font-weight:bold;\">Reject with a reason</a></div>\
+                 <div style=\"margin-top:10px;font-size:12px;color:{INK2};\">Each link opens a confirmation page; nothing is decided until you press the button there. Links expire {}. Version {}.</div>",
                 esc(&l.approve_url),
                 esc(&l.reject_url),
                 esc(&l.expires),
@@ -267,11 +274,10 @@ pub fn render_html(p: &Payload, audience: Audience, links: Option<&ReviewLinks>)
 
     // Header
     h.push_str(&format!(
-        "<tr><td style=\"padding:26px 28px 8px 28px;\">\
-         <div style=\"font-size:13px;color:#5c5c55;text-transform:uppercase;letter-spacing:0.04em;\">{}</div>\
-         <div style=\"font-size:22px;font-weight:bold;margin-top:4px;\">{}</div>\
-         <div style=\"font-size:14px;color:#5c5c55;margin-top:2px;\">{} to {}</div>\
-         <div style=\"height:3px;background:#b8860b;width:64px;margin-top:12px;\"></div></td></tr>",
+        "<tr><td style=\"padding:28px 24px 14px 24px;border-bottom:1px solid {RULE};\">\
+         <div style=\"font-size:13px;color:{INK2};\">{}</div>\
+         <div style=\"font-size:24px;font-weight:bold;margin-top:2px;\">{}</div>\
+         <div style=\"font-size:14px;color:{INK2};margin-top:2px;\">{} to {}</div></td></tr>",
         esc(&p.firm_name),
         esc(&p.title),
         fmt_date(&p.period_start),
@@ -279,12 +285,12 @@ pub fn render_html(p: &Payload, audience: Audience, links: Option<&ReviewLinks>)
     ));
 
     if !p.editor_note.is_empty() {
-        h.push_str(&format!("<tr><td style=\"padding:12px 28px 4px 28px;\">{}</td></tr>", note_html(&p.editor_note)));
+        h.push_str(&format!("<tr><td style=\"padding:16px 24px 4px 24px;\">{}</td></tr>", note_html(&p.editor_note)));
     }
 
     let included = p.included_count();
     if included == 0 {
-        h.push_str("<tr><td style=\"padding:14px 28px;\">No new notifications, circulars or orders were published on the tracked portals in this period.</td></tr>");
+        h.push_str("<tr><td style=\"padding:16px 24px;\">No new notifications, circulars or orders were published on the tracked portals in this period.</td></tr>");
     }
 
     for s in &p.sections {
@@ -293,11 +299,11 @@ pub fn render_html(p: &Payload, audience: Audience, links: Option<&ReviewLinks>)
             continue;
         }
         h.push_str(&format!(
-            "<tr><td style=\"padding:18px 28px 4px 28px;\"><div style=\"font-size:17px;font-weight:bold;border-bottom:2px solid #b8860b;padding-bottom:4px;\">{} <span style=\"font-weight:normal;color:#5c5c55;font-size:14px;\">({})</span></div></td></tr>",
+            "<tr><td style=\"padding:22px 24px 2px 24px;\"><div style=\"font-size:17px;font-weight:bold;\">{} <span style=\"font-weight:normal;color:{INK2};font-size:14px;\">{}</span></div></td></tr>",
             esc(&s.category),
             items.len()
         ));
-        h.push_str("<tr><td style=\"padding:4px 28px 0 28px;\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\">");
+        h.push_str("<tr><td style=\"padding:2px 24px 0 24px;\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\">");
         for i in items {
             let meta = [
                 i.published.as_deref().map(fmt_date),
@@ -310,9 +316,9 @@ pub fn render_html(p: &Payload, audience: Audience, links: Option<&ReviewLinks>)
             .collect::<Vec<_>>()
             .join(" &middot; ");
             h.push_str(&format!(
-                "<tr><td style=\"padding:9px 0;border-bottom:1px solid #ececE6;\">\
-                 <a href=\"{}\" style=\"color:#14467a;text-decoration:none;font-weight:bold;\">{}</a>\
-                 <div style=\"font-size:13px;color:#5c5c55;margin-top:2px;\">{}</div></td></tr>",
+                "<tr><td style=\"padding:10px 0;border-top:1px solid {RULE};\">\
+                 <a href=\"{}\" style=\"color:{INK};text-decoration:underline;font-weight:bold;\">{}</a>\
+                 <div style=\"font-size:13px;color:{INK2};margin-top:2px;\">{}</div></td></tr>",
                 esc(&i.url),
                 esc(&i.title),
                 meta
@@ -322,22 +328,22 @@ pub fn render_html(p: &Payload, audience: Audience, links: Option<&ReviewLinks>)
     }
 
     if audience == Audience::Review && !p.coverage.is_empty() {
-        h.push_str("<tr><td style=\"padding:22px 28px 4px 28px;\"><div style=\"font-size:15px;font-weight:bold;\">Portals checked for this draft</div>\
-                    <div style=\"font-size:13px;color:#5c5c55;\">Anything not marked OK was not read this week. Check those portals by hand before approving.</div></td></tr>");
-        h.push_str("<tr><td style=\"padding:6px 28px 0 28px;\"><table role=\"presentation\" width=\"100%\" cellpadding=\"4\" cellspacing=\"0\" style=\"font-size:13px;border-collapse:collapse;\">");
-        h.push_str("<tr style=\"background:#f4f4f2;\"><th align=\"left\">Portal</th><th align=\"left\">Result</th><th align=\"right\">Listed</th><th align=\"right\">New</th></tr>");
+        h.push_str(&format!("<tr><td style=\"padding:28px 24px 4px 24px;\"><div style=\"font-size:15px;font-weight:bold;\">Portals checked for this draft</div>\
+                    <div style=\"font-size:13px;color:{INK2};\">Anything not marked Read was not checked this week. Check those portals by hand before approving.</div></td></tr>"));
+        h.push_str("<tr><td style=\"padding:6px 24px 0 24px;\"><table role=\"presentation\" width=\"100%\" cellpadding=\"5\" cellspacing=\"0\" style=\"font-size:13px;border-collapse:collapse;\">");
+        h.push_str(&format!("<tr><th align=\"left\" style=\"border-top:1px solid {INK};border-bottom:1px solid {INK};padding-left:0;\">Portal</th><th align=\"left\" style=\"border-top:1px solid {INK};border-bottom:1px solid {INK};\">Result</th><th align=\"right\" style=\"border-top:1px solid {INK};border-bottom:1px solid {INK};\">Listed</th><th align=\"right\" style=\"border-top:1px solid {INK};border-bottom:1px solid {INK};padding-right:0;\">New</th></tr>"));
         for c in &p.coverage {
             let (label, color) = match c.status.as_str() {
-                "ok" => ("OK", "#1f5f3a"),
-                "empty" => ("Nothing matched", "#8a5a00"),
-                "blocked" => ("Blocked by portal", "#8a1c1c"),
-                "js_only" => ("Needs a feed URL", "#8a1c1c"),
-                "not_run" => ("Not checked", "#8a1c1c"),
-                _ => ("Error", "#8a1c1c"),
+                "ok" => ("Read", "#3E7A4F"),
+                "empty" => ("Nothing matched", "#9A6B1F"),
+                "blocked" => ("Blocked by portal", "#A33A3A"),
+                "js_only" => ("Needs a browser", "#A33A3A"),
+                "not_run" => ("Not checked", "#A33A3A"),
+                _ => ("Error", "#A33A3A"),
             };
-            let detail = c.error.as_deref().map(|e| format!("<div style=\"color:#5c5c55;\">{}</div>", esc(e))).unwrap_or_default();
+            let detail = c.error.as_deref().map(|e| format!("<div style=\"color:{INK2};\">{}</div>", esc(e))).unwrap_or_default();
             h.push_str(&format!(
-                "<tr style=\"border-top:1px solid #ececE6;\"><td>{}<div style=\"color:#5c5c55;\">{}</div></td><td style=\"color:{color};\"><strong>{label}</strong>{detail}</td><td align=\"right\">{}</td><td align=\"right\">{}</td></tr>",
+                "<tr><td style=\"border-bottom:1px solid {RULE};padding-left:0;vertical-align:top;\">{}<div style=\"color:{INK2};\">{}</div></td><td style=\"border-bottom:1px solid {RULE};vertical-align:top;\"><span style=\"color:{color};font-weight:bold;\">{label}</span>{detail}</td><td align=\"right\" style=\"border-bottom:1px solid {RULE};vertical-align:top;\">{}</td><td align=\"right\" style=\"border-bottom:1px solid {RULE};padding-right:0;vertical-align:top;\">{}</td></tr>",
                 esc(&c.source_name),
                 esc(&c.category),
                 c.found,
@@ -348,7 +354,7 @@ pub fn render_html(p: &Payload, audience: Audience, links: Option<&ReviewLinks>)
     }
 
     h.push_str(&format!(
-        "<tr><td style=\"padding:22px 28px 26px 28px;font-size:12px;color:#5c5c55;\">{}</td></tr>",
+        "<tr><td style=\"padding:28px 24px 28px 24px;font-size:12px;color:{INK2};\">{}</td></tr>",
         esc(&p.disclaimer)
     ));
     h.push_str("</table></td></tr></table></body></html>");
@@ -469,9 +475,9 @@ mod tests {
         let html = render_html(&p, Audience::Client, None);
         assert!(html.contains("Rule &lt;script&gt;"));
         assert!(!html.contains("Held back item"));
-        assert!(!html.contains("Draft for your approval"));
+        assert!(!html.contains("AWAITING YOUR APPROVAL"));
         assert!(html.contains("Note from partner"));
         let review = render_html(&p, Audience::Review, None);
-        assert!(review.contains("Draft for your approval"));
+        assert!(review.contains("DRAFT, AWAITING YOUR APPROVAL"));
     }
 }

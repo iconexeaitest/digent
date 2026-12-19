@@ -1,0 +1,149 @@
+# Ask Digent: the "learn" answers. Plain, short, checked by a practitioner.
+# Each entry: id, title, keywords (lower-case phrases; any match counts, longer
+# phrases weigh more), answer. To add or override entries, copy this file to
+# <data dir>/knowledge.toml and edit it; entries there replace ones with the same id.
+# Questions Digent could not answer are listed under Ask > Unanswered.
+
+[[entry]]
+id = "notification-vs-circular"
+title = "Notification or circular: which one binds?"
+keywords = ["notification vs circular", "difference between notification and circular", "notification and circular", "circular vs notification", "binding", "force of law"]
+answer = """
+A notification is issued under a power given by the Act (for GST, sections 9, 11, 50, 148, 164 and others). It is published in the Official Gazette and has the force of law: it can amend rules, change rates, grant exemptions and extend due dates.
+
+A circular is issued by the Board to clarify how the law is to be applied (section 168 of the CGST Act; for CBDT, section 119 of the Income-tax Act, 1961 and the matching power in the Income-tax Act, 2025). It binds the department's officers, not the taxpayer or the courts, and it cannot override the Act or a notification.
+
+For a client note: act on the notification; quote the circular as the department's view."""
+
+[[entry]]
+id = "gsr-so"
+title = "G.S.R. and S.O. numbers"
+keywords = ["g.s.r", "gsr", "s.o.", "statutory order", "general statutory rules", "gazette number", "(e)"]
+answer = """
+These are Gazette of India serial numbers. G.S.R. (General Statutory Rules) covers rules and notifications of general application, published in Part II, Section 3, Sub-section (i). S.O. (Statutory Orders) covers orders and notifications in Part II, Section 3, Sub-section (ii).
+
+The suffix (E) means the Extraordinary issue, which is how most tax and MCA notifications appear. Cite both the department's notification number and the G.S.R./S.O. number when a client needs the legal reference."""
+
+[[entry]]
+id = "gst-notification-series"
+title = "Reading a GST notification number"
+keywords = ["central tax (rate)", "central tax rate", "integrated tax", "notification number", "21/2026-central tax", "rate notification", "compensation cess"]
+answer = """
+"21/2026-Central Tax" is the 21st notification of 2026 in the Central Tax series. Each series is numbered separately:
+
+Central Tax: procedure, returns, due dates, rules (under the CGST Act).
+Central Tax (Rate): rates and exemptions on supplies (sections 9 and 11).
+Integrated Tax / Integrated Tax (Rate): the same for IGST.
+Union Territory Tax and Compensation Cess have their own series.
+
+States issue matching SGST notifications; Digent reads only the central series from CBIC."""
+
+[[entry]]
+id = "cbic-instruction"
+title = "CBIC instructions and orders"
+keywords = ["instruction", "instructions", "removal of difficulty", "order no", "cbic order"]
+answer = """
+CBIC instructions are internal directions to field formations (audit, scrutiny, refunds, enforcement). They are not law, but they tell you what the officer across the table has been told to do.
+
+The GST order series is mainly Removal of Difficulty Orders under section 172 of the CGST Act. They carry legal effect for the point they address. That power lapsed five years after GST began, so new orders in this series are rare and usually procedural."""
+
+[[entry]]
+id = "gstn-advisory"
+title = "GSTN advisories"
+keywords = ["advisory", "advisories", "gstn", "gst portal news", "gst portal"]
+answer = """
+GSTN advisories explain changes to the GST portal: new return fields, validations, form behaviour, outages and deadlines as the system enforces them. They are not law. When an advisory announces a change in law, find the CBIC notification behind it before advising a client."""
+
+[[entry]]
+id = "rbi-master-direction"
+title = "RBI notifications, master directions and FEMA"
+keywords = ["master direction", "master circular", "fema notification", "a.p. (dir series)", "ap dir", "rbi circular"]
+answer = """
+RBI's notification feed carries circulars to banks and other regulated entities, Master Directions (the consolidated, current rules on a subject, updated in place) and A.P. (DIR Series) circulars to authorised dealers on foreign exchange.
+
+FEMA regulations themselves are notified in the Gazette as "FEMA xx(R)/year-RB". For a client query, read the latest Master Direction first, then any circular issued after its last update date."""
+
+[[entry]]
+id = "sebi-circular"
+title = "SEBI circulars and master circulars"
+keywords = ["sebi circular", "master circular", "sebi"]
+answer = """
+SEBI circulars are issued mostly under section 11 of the SEBI Act and bind the intermediaries and listed entities they address. A master circular consolidates the circulars on a subject as of a date; circulars issued after that date still have to be read alongside it. Digent reads SEBI's circular listing; enforcement orders are not included."""
+
+[[entry]]
+id = "how-approval-works"
+title = "How approval works in Digent"
+keywords = ["approve", "approval", "how do i approve", "review link", "senior", "send to clients", "hitl", "human in the loop"]
+answer = """
+1. Digent reads the portals (Monday 07:30 by default) and makes a Draft.
+2. Staff untick what clients do not need, add a note, and press Send for review.
+3. Each senior gets an email with a personal link. The link opens a page; nothing happens until the senior presses Approve or Reject there.
+4. The approval is tied to the exact content (SHA-256). If anyone edits the draft afterwards, the approval no longer matches and is refused.
+5. On approval Digent sends to clients, holds for a manual release, or records that the senior forwarded it, depending on [digest] on_approval."""
+
+[[entry]]
+id = "blocked"
+title = "Why a portal shows Blocked"
+keywords = ["blocked", "403", "mca", "why is mca", "captcha", "akamai", "access denied", "cbdt"]
+answer = """
+Blocked means the portal refused automated requests (HTTP 403 or 429, or a CAPTCHA page). MCA and parts of the Income Tax Department site do this. Digent does not disguise itself or get around such blocks.
+
+The portal stays in the coverage table of every review email so nobody assumes it was checked. Check it by hand and use "Add item" on the draft to include what you find. The Gazette of India (egazette.gov.in) carries MCA notifications as G.S.R./S.O. if you want a source that can be read later."""
+
+[[entry]]
+id = "empty"
+title = "Why a portal shows Nothing matched or Needs a browser"
+keywords = ["nothing matched", "empty", "js_only", "needs a browser", "javascript", "no items", "selector"]
+answer = """
+Nothing matched: the page loaded, but the item selector or filters found no entries. The portal probably changed its layout. Open Sources, press Test, and fix the selector.
+
+Needs a browser: the page is drawn by JavaScript, so plain HTTP sees an empty shell. Look for the data endpoint the page calls (Digent reads CBIC and GSTN this way) and set the source kind to json."""
+
+[[entry]]
+id = "first-run"
+title = "Why the first run found nothing new"
+keywords = ["first run", "baseline", "nothing new", "no new items", "history"]
+answer = """
+On the first read of a portal, Digent records what is already there as history, except items dated inside the lookback window (7 days by default). Otherwise a portal that lists ten years of notifications would flood the first digest. Later runs report anything that was not there before."""
+
+[[entry]]
+id = "item-missing"
+title = "Why an item did not appear again"
+keywords = ["missing item", "did not appear", "not in digest", "disappeared", "carry over", "claimed"]
+answer = """
+An item appears in drafts until a digest containing it is approved; then it is marked as claimed and is not offered again. Unapproved items carry over to the next draft for up to 31 days. If you unticked it in an approved digest, it is still claimed, because the senior approved the digest without it."""
+
+[[entry]]
+id = "link-expired"
+title = "Review link expired or already used"
+keywords = ["link expired", "expired", "already used", "link not working", "resend"]
+answer = """
+Each review link works once and expires after review_link_valid_hours (168 hours by default). Recalling or superseding a draft also cancels its links. Open the digest and press Resend review links."""
+
+[[entry]]
+id = "add-by-hand"
+title = "Adding an item by hand"
+keywords = ["add item", "add by hand", "manual", "manually", "add notification"]
+answer = """
+Open the Draft and use Add item: choose the section, paste the official title and link, and add the reference number and date if you have them. The item is stored like a fetched one, so it carries over, is claimed on approval and can be found here."""
+
+[[entry]]
+id = "recall-revise"
+title = "Recall, reject and revise"
+keywords = ["recall", "revise", "rejected", "reject", "change after sending", "edit after review"]
+answer = """
+Recall takes a digest out of review back to Draft and cancels the review links. A rejected digest cannot be edited; press Revise to make a new Draft revision with the same content, edit it, and send it for review again. The audit log keeps every step."""
+
+[[entry]]
+id = "drive"
+title = "Google Drive archive"
+keywords = ["google drive", "drive", "apps script", "sheet", "archive"]
+answer = """
+With DIGENT_GAS_URL and DIGENT_GAS_SECRET set, Digent posts each review request, decision and release to your Apps Script web app. The script saves every approved digest as HTML and PDF in Drive (year / month folders) and logs each event in a Sheet. Setup: docs/GOOGLE_DRIVE.md."""
+
+[[entry]]
+id = "power-automate"
+title = "Power Automate"
+keywords = ["power automate", "teams", "flow", "webhook", "outlook"]
+answer = """
+Digent posts events (review_requested, approved, rejected, release) to a Power Automate HTTP trigger or writes them as JSON files to a OneDrive folder. A flow can post the review request to Teams, collect approval there and call Digent's decision API. Setup: docs/POWER_AUTOMATE.md."""

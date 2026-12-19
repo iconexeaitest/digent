@@ -254,7 +254,7 @@ pub fn compile(app: &AppRef, run_id: Option<&str>, actor: &str) -> AppResult<Str
                  FROM sources s
                  LEFT JOIN fetch_log f ON f.id = (
                     SELECT id FROM fetch_log WHERE source_id = s.id AND (?1 IS NULL OR run_id = ?1) ORDER BY id DESC LIMIT 1)
-                 WHERE s.enabled = 1 ORDER BY s.category, s.name",
+                 WHERE s.enabled = 1 AND s.kind != 'manual' ORDER BY s.category, s.name",
             )?;
             let cov = st
                 .query_map([run_id], |r| {

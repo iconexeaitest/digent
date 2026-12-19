@@ -69,6 +69,90 @@ pub fn parse_feed(body: &[u8], base: &Url) -> Result<Vec<ExtractedItem>> {
 }
 
 // --------------------------------------------------------------------------
+// JSON (the data endpoints that portal web apps call themselves)
+// --------------------------------------------------------------------------
+
+fn json_path<'a>(v: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    let mut cur = v;
+    for part in path.split('.').map(str::trim).filter(|p| !p.is_empty()) {
+        cur = match cur {
+            serde_json::Value::Object(m) => m.get(part)?,
+            serde_json::Value::Array(a) => a.get(part.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(cur)
+}
+
+fn json_text(v: &serde_json::Value, path: &str) -> String {
+    match json_path(v, path) {
+        Some(serde_json::Value::String(s)) => s.trim().to_string(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([^{}]+)\}").expect("placeholder"));
+
+/// Fills `{field}` / `{a|b}` placeholders. A bare field name with no braces is
+/// read as `{name}`. Returns None when any placeholder is empty.
+fn render_template(tpl: &str, row: &serde_json::Value) -> Option<String> {
+    let tpl = tpl.trim();
+    if tpl.is_empty() {
+        return None;
+    }
+    let tpl = if tpl.contains('{') { tpl.to_string() } else { format!("{{{tpl}}}") };
+    let mut missing = false;
+    let out = PLACEHOLDER.replace_all(&tpl, |c: &regex::Captures| {
+        let v = c[1].split('|').map(|p| json_text(row, p)).find(|t| !t.is_empty());
+        if v.is_none() {
+            missing = true;
+        }
+        v.unwrap_or_default()
+    });
+    (!missing).then(|| out.into_owned())
+}
+
+fn json_filter_ok(row: &serde_json::Value, filter: &str) -> bool {
+    filter.split(';').map(str::trim).filter(|f| !f.is_empty()).all(|f| {
+        if let Some((k, v)) = f.split_once("!=") {
+            json_text(row, k) != v.trim()
+        } else if let Some((k, v)) = f.split_once('=') {
+            json_text(row, k) == v.trim()
+        } else {
+            !json_text(row, f).is_empty()
+        }
+    })
+}
+
+pub fn parse_json(body: &[u8], base: &Url, map: &crate::sources::JsonMap) -> Result<Vec<ExtractedItem>> {
+    let root: serde_json::Value = serde_json::from_slice(body).context("response is not JSON")?;
+    let rows = json_path(&root, &map.items)
+        .and_then(|v| v.as_array())
+        .with_context(|| format!("no array at '{}' in the JSON response", if map.items.is_empty() { "(root)" } else { &map.items }))?;
+    let mut out = Vec::new();
+    for row in rows {
+        if !json_filter_ok(row, &map.filter) {
+            continue;
+        }
+        let Some(raw_title) = render_template(&map.title, row) else { continue };
+        let title = clean_title(&strip_tags(&raw_title));
+        if title.chars().count() < 5 {
+            continue;
+        }
+        let url = render_template(&map.url, row).and_then(|u| resolve_url(base, &u)).unwrap_or_else(|| base.to_string());
+        let published = if map.date.trim().is_empty() { None } else { find_date(&json_text(row, &map.date)) };
+        let reference = render_template(&map.reference, row)
+            .map(|r| collapse(&r))
+            .filter(|r| r.chars().any(|c| c.is_ascii_digit()))
+            .or_else(|| find_reference(&title));
+        out.push(ExtractedItem { title, url, published, reference });
+    }
+    Ok(dedupe(out))
+}
+
+// --------------------------------------------------------------------------
 // HTML
 // --------------------------------------------------------------------------
 
@@ -237,7 +321,7 @@ fn month_num(s: &str) -> Option<u32> {
 }
 
 static DATE_DMY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b").expect("dmy"));
-static DATE_ISO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d{4})-(\d{2})-(\d{2})\b").expect("iso"));
+static DATE_ISO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d{4})-(\d{2})-(\d{2})(?:T|\b)").expect("iso"));
 static DATE_D_MON_Y: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)?[\s\-.]+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[\s,\-.]+(\d{4})\b").expect("dmony")
 });
@@ -416,6 +500,44 @@ mod tests {
         assert_eq!(items[0].published, NaiveDate::from_ymd_opt(2026, 12, 16));
         assert_eq!(items[0].reference.as_deref(), Some("Notification No. 167/2026"));
         assert_eq!(items[0].url, "https://portal.example.gov.in/files/n167.pdf");
+    }
+
+    #[test]
+    fn json_cbic_style_rows() {
+        let body = br#"[
+          {"id": 1010436, "isActive": "Y", "notificationNo": "21/2026-Central Tax", "notificationName": "Seeks to extend the due date of GSTR-3B", "notificationDt": "2026-12-17T00:00:00.000+05:30", "tax": {"id": 1000001}},
+          {"id": 1010001, "isActive": "N", "notificationNo": "1/2017-Central Tax", "notificationName": "Withdrawn row", "notificationDt": "2017-06-19", "tax": {"id": 1000001}},
+          {"id": 1010437, "isActive": "Y", "notificationNo": "5/2026-Customs", "notificationName": "Customs row", "notificationDt": "2026-12-16", "tax": {"id": 1000002}}
+        ]"#;
+        let map = crate::sources::JsonMap {
+            items: String::new(),
+            title: "{notificationName}".into(),
+            date: "notificationDt".into(),
+            reference: "Notification No. {notificationNo}".into(),
+            url: "https://taxinformation.cbic.gov.in/view-pdf/{id}/ENG/Notifications".into(),
+            filter: "isActive!=N; tax.id=1000001".into(),
+        };
+        let items = parse_json(body, &base(), &map).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].reference.as_deref(), Some("Notification No. 21/2026-Central Tax"));
+        assert_eq!(items[0].published, NaiveDate::from_ymd_opt(2026, 12, 17));
+        assert_eq!(items[0].url, "https://taxinformation.cbic.gov.in/view-pdf/1010436/ENG/Notifications");
+    }
+
+    #[test]
+    fn json_gstn_style_wrapped_rows() {
+        let body = br#"{"data":[{"id":"694","title":"Advisory on amendment of <b>PPoB</b>","date":"01/12/2026"}]}"#;
+        let map = crate::sources::JsonMap {
+            items: "data".into(),
+            title: "title".into(),
+            date: "date".into(),
+            url: "https://www.gst.gov.in/newsandupdates/read/{id}".into(),
+            ..Default::default()
+        };
+        let items = parse_json(body, &base(), &map).unwrap();
+        assert_eq!(items[0].title, "Advisory on amendment of PPoB");
+        assert_eq!(items[0].published, NaiveDate::from_ymd_opt(2026, 12, 1));
+        assert_eq!(items[0].url, "https://www.gst.gov.in/newsandupdates/read/694");
     }
 
     #[test]

@@ -5,6 +5,7 @@
 
 mod app;
 mod automation;
+mod bot;
 mod compiler;
 mod config;
 mod db;
@@ -93,11 +94,19 @@ fn build_app(cfg_path: &Path) -> Result<Arc<App>> {
     if n > 0 {
         tracing::info!("seeded {n} sources from {}", sources_path.display());
     }
+    let added = sources::add_new_defaults(&db, DEFAULT_SOURCES, n > 0)?;
+    if !added.is_empty() {
+        tracing::info!("added {} new default source(s): {}", added.len(), added.join(", "));
+    }
     recipients::seed(&db, &cfg.recipients.seniors, &cfg.recipients.clients)?;
 
     let tz = cfg.timezone()?;
+    let extra_ca = (!cfg.fetch.extra_ca_file.trim().is_empty()).then(|| {
+        let p = PathBuf::from(cfg.fetch.extra_ca_file.trim());
+        if p.is_absolute() { p } else { base.join(p) }
+    });
     Ok(Arc::new(App {
-        http: fetch::http_client()?,
+        http: fetch::http_client(extra_ca.as_deref())?,
         run_lock: tokio::sync::Mutex::new(()),
         cfg,
         data_dir,

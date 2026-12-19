@@ -1,14 +1,15 @@
 # Architecture
 
-One Rust binary with five parts:
+One Rust binary with six parts:
 
 | Part | Module | Responsibility |
 |---|---|---|
 | Backend | `web.rs`, `db.rs`, `app.rs` | axum HTTP server, embedded UI, SQLite store with HITL triggers |
-| Workers | `fetch.rs`, `extract.rs`, `pipeline.rs`, `scheduler.rs` | Parallel fetch (4 at a time, 3 attempts), RSS/HTML extraction, baseline logic, weekly cron with catch-up |
+| Workers | `fetch.rs`, `extract.rs`, `pipeline.rs`, `scheduler.rs` | Parallel fetch (4 at a time, 3 attempts), RSS/HTML/JSON extraction, bundled intermediates for portals with broken chains, baseline logic, weekly cron with catch-up |
 | Compiler | `compiler.rs` | Deterministic payload, SHA-256, HTML and text renderings |
 | Human-in-the-loop | `hitl.rs`, `recipients.rs` | State machine, review tokens, decisions, release |
-| Delivery | `mailer.rs`, `automation.rs` | SMTP or `.eml` file outbox; Power Automate webhook or folder |
+| Delivery | `mailer.rs`, `automation.rs` | SMTP or `.eml` file outbox; Power Automate webhook or folder; Google Apps Script archive (never blocks a release) |
+| Ask | `bot.rs`, `knowledge.toml` | Rule-based question reading, FTS5 search over `items`, notes from `knowledge.toml`, `bot_log` of unanswered questions |
 
 ## Run sequence
 

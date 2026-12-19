@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 pub const USER_AGENT: &str = concat!(
     "Mozilla/5.0 (compatible; Digent/",
     env!("CARGO_PKG_VERSION"),
-    "; regulatory digest; +https://github.com/digent-app/digent)"
+    "; regulatory digest; +https://github.com/iconexeaitest/digent)"
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -54,14 +54,51 @@ pub struct FetchOutcome {
     pub duration_ms: u64,
 }
 
-pub fn http_client() -> anyhow::Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+/// Public intermediates that some portals fail to send (see certs/README.md).
+const BUNDLED_INTERMEDIATES: &[u8] = include_bytes!("../certs/sectigo-public-server-authentication-ca-ov-r36.pem");
+
+pub fn http_client(extra_ca: Option<&std::path::Path>) -> anyhow::Result<reqwest::Client> {
+    let mut b = reqwest::Client::builder();
+    for block in split_pem(BUNDLED_INTERMEDIATES) {
+        b = b.add_root_certificate(reqwest::Certificate::from_pem(&block)?);
+    }
+    if let Some(path) = extra_ca {
+        use anyhow::Context;
+        let pem = std::fs::read(path).with_context(|| format!("reading extra_ca_file {}", path.display()))?;
+        let mut n = 0;
+        for block in split_pem(&pem) {
+            let cert = reqwest::Certificate::from_pem(&block).with_context(|| format!("bad certificate in {}", path.display()))?;
+            b = b.add_root_certificate(cert);
+            n += 1;
+        }
+        anyhow::ensure!(n > 0, "no PEM certificates found in {}", path.display());
+        tracing::info!("trusting {n} extra certificate(s) from {}", path.display());
+    }
+    Ok(b
         .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(40))
         .connect_timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::limited(8))
         .gzip(true)
         .build()?)
+}
+
+/// Splits a PEM bundle into one buffer per certificate (native-tls reads only the first).
+fn split_pem(pem: &[u8]) -> Vec<Vec<u8>> {
+    let text = String::from_utf8_lossy(pem);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for line in text.lines() {
+        if line.starts_with("-----BEGIN CERTIFICATE") {
+            cur.clear();
+        }
+        cur.push_str(line);
+        cur.push('\n');
+        if line.starts_with("-----END CERTIFICATE") {
+            out.push(std::mem::take(&mut cur).into_bytes());
+        }
+    }
+    out
 }
 
 pub async fn fetch_source(client: &reqwest::Client, src: &SourceInput) -> FetchOutcome {
@@ -85,7 +122,10 @@ pub async fn fetch_source(client: &reqwest::Client, src: &SourceInput) -> FetchO
         }
         match client
             .get(src.url.trim())
-            .header("Accept", "text/html,application/xhtml+xml,application/rss+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header(
+                "Accept",
+                if src.kind == "json" { "application/json, text/plain, */*" } else { "text/html,application/xhtml+xml,application/rss+xml,application/xml;q=0.9,*/*;q=0.8" },
+            )
             .header("Accept-Language", "en-IN,en;q=0.9")
             .send()
             .await
@@ -131,6 +171,7 @@ pub async fn fetch_source(client: &reqwest::Client, src: &SourceInput) -> FetchO
     } else {
         let parsed = match src.kind.as_str() {
             "rss" => parse_feed(&body, &final_url),
+            "json" => crate::extract::parse_json(&body, &final_url, &src.json),
             _ => parse_html(&text, &final_url, &src.item_selector, &src.link_selector),
         };
         match parsed.and_then(|items| apply_filters(items, &src.include_pattern, &src.exclude_pattern)) {
@@ -165,7 +206,10 @@ fn describe_reqwest_error(e: &reqwest::Error) -> String {
         src = s.source();
     }
     if msg.to_lowercase().contains("certificate") {
-        msg.push_str(" (the portal's TLS certificate chain could not be verified)");
+        msg.push_str(
+            " (the portal's TLS certificate chain could not be verified; if the portal sends an incomplete chain, \
+             put its intermediate certificate in a PEM file and set [fetch] extra_ca_file)",
+        );
     }
     if e.is_timeout() {
         msg = format!("timed out: {msg}");

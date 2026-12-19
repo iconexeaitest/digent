@@ -2,6 +2,11 @@
 # add, edit, test and disable sources in the app (Sources tab).
 #
 # kind = "rss"   RSS or Atom feed. The most reliable option. Use one wherever a portal offers it.
+# kind = "json"  The data endpoint a portal's own web page calls (CBIC, GSTN). Map fields
+#                with the [sources.json] table: items (path to the list, blank if the
+#                response is a bare list), title, date, reference, url, filter.
+#                Templates use {field}, {nested.field} or {first|fallback}.
+#                filter: "field=value; other!=value" (all must hold).
 # kind = "html"  A listing page. With item_selector set, each match is one item
 #                (e.g. "table tbody tr"). Without it, a heuristic keeps links that read like
 #                notifications/circulars or point at PDFs.
@@ -29,13 +34,23 @@ exclude_pattern = "auction|money market operations|reserve money|weekly statisti
 notes = "Filtered to compliance-relevant releases; widen include_pattern if needed."
 
 [[sources]]
+id = "sebi-circulars"
+name = "SEBI Circulars"
+category = "SEBI"
+kind = "html"
+url = "https://www.sebi.gov.in/sebiweb/home/HomeAction.do?doListing=yes&sid=1&ssid=7&smid=0"
+item_selector = "table#sample_1 tbody tr"
+notes = "SEBI's own circular listing (date | title | link). Cleaner than the RSS feed, which mixes in enforcement orders. Verified live 19 Dec 2026."
+
+[[sources]]
 id = "sebi"
+enabled = false
 name = "SEBI Circulars, Orders and Press Releases"
 category = "SEBI"
 kind = "rss"
 url = "https://www.sebi.gov.in/sebirss.xml"
 exclude_pattern = "^Appeal No|^Order in respect of|^Order in the matter of|Settlement Order|Adjudication Order|Recovery Certificate|Remittance Order|Release Order|Attachment Order|Demand Notice|Notice of Demand|^Corrigendum to the Order|Interim Order|Confirmatory Order"
-notes = "Official SEBI RSS feed. Individual appeals and enforcement orders are filtered out; remove exclude_pattern to keep them. Verified live Dec 2026."
+notes = "Off by default since the circular listing above is cleaner. Official SEBI RSS feed. Individual appeals and enforcement orders are filtered out; remove exclude_pattern to keep them. Verified live Dec 2026."
 
 [[sources]]
 id = "it-efiling-news"
@@ -65,22 +80,146 @@ enabled = false
 notes = "Not verified. The e-Filing news source already carries CBDT circulars. Test before enabling."
 
 [[sources]]
-id = "gst-portal-news"
-name = "GST Portal: News and Updates"
+id = "gstn-news"
+name = "GST Portal: News and Advisories"
 category = "GST"
-kind = "html"
-url = "https://www.gst.gov.in/newsandupdates"
-enabled = false
-notes = "Live test Dec 2026: page loads but its list is drawn by JavaScript, so nothing can be read over plain HTTP. Check GSTN advisories by hand or add a feed URL if GSTN publishes one."
+kind = "json"
+url = "https://www.gst.gov.in/fomessage/newsupdates"
+notes = "The JSON the GST portal's news page loads. Dates are DD/MM/YYYY. Verified live 19 Dec 2026."
+[sources.json]
+items = "data"
+title = "{title}"
+date = "date"
+url = "https://www.gst.gov.in/newsandupdates/read/{id}"
 
 [[sources]]
-id = "cbic-gst-central-tax"
+id = "cbic-gst-ct"
 name = "CBIC: Central Tax Notifications"
 category = "GST"
-kind = "html"
-url = "https://taxinformation.cbic.gov.in/content-page/explore-notification"
+kind = "json"
+url = "https://taxinformation.cbic.gov.in/api/cbic-notification-msts/fetchNotificationByCategory/1000001/Central%20Tax"
+notes = "CBIC API (the one its explore pages call). Returns the full history; Digent baselines it on first read. On Linux and Docker, CBIC serves an incomplete certificate chain: set [fetch] extra_ca_file (see README). Windows fetches the missing certificate itself."
+[sources.json]
+title = "{notificationName}"
+reference = "Notification No. {notificationNo}"
+date = "notificationDt"
+url = "https://taxinformation.cbic.gov.in/view-pdf/{id}/ENG/Notifications"
+filter = "isActive!=N"
+
+[[sources]]
+id = "cbic-gst-ct-rate"
+name = "CBIC: Central Tax (Rate) Notifications"
+category = "GST"
+kind = "json"
+url = "https://taxinformation.cbic.gov.in/api/cbic-notification-msts/fetchNotificationByCategory/1000001/Central%20Tax%20%28Rate%29"
+notes = "CBIC API (the one its explore pages call). Returns the full history; Digent baselines it on first read. On Linux and Docker, CBIC serves an incomplete certificate chain: set [fetch] extra_ca_file (see README). Windows fetches the missing certificate itself."
+[sources.json]
+title = "{notificationName}"
+reference = "Notification No. {notificationNo}"
+date = "notificationDt"
+url = "https://taxinformation.cbic.gov.in/view-pdf/{id}/ENG/Notifications"
+filter = "isActive!=N"
+
+[[sources]]
+id = "cbic-gst-it"
+name = "CBIC: Integrated Tax Notifications"
+category = "GST"
+kind = "json"
+url = "https://taxinformation.cbic.gov.in/api/cbic-notification-msts/fetchNotificationByCategory/1000001/Integrated%20Tax"
+notes = "CBIC API (the one its explore pages call). Returns the full history; Digent baselines it on first read. On Linux and Docker, CBIC serves an incomplete certificate chain: set [fetch] extra_ca_file (see README). Windows fetches the missing certificate itself."
+[sources.json]
+title = "{notificationName}"
+reference = "Notification No. {notificationNo}"
+date = "notificationDt"
+url = "https://taxinformation.cbic.gov.in/view-pdf/{id}/ENG/Notifications"
+filter = "isActive!=N"
+
+[[sources]]
+id = "cbic-gst-it-rate"
+name = "CBIC: Integrated Tax (Rate) Notifications"
+category = "GST"
+kind = "json"
+url = "https://taxinformation.cbic.gov.in/api/cbic-notification-msts/fetchNotificationByCategory/1000001/Integrated%20Tax%20%28Rate%29"
+notes = "CBIC API (the one its explore pages call). Returns the full history; Digent baselines it on first read. On Linux and Docker, CBIC serves an incomplete certificate chain: set [fetch] extra_ca_file (see README). Windows fetches the missing certificate itself."
+[sources.json]
+title = "{notificationName}"
+reference = "Notification No. {notificationNo}"
+date = "notificationDt"
+url = "https://taxinformation.cbic.gov.in/view-pdf/{id}/ENG/Notifications"
+filter = "isActive!=N"
+
+[[sources]]
+id = "cbic-gst-circulars"
+name = "CBIC: GST Circulars"
+category = "GST"
+kind = "json"
+url = "https://taxinformation.cbic.gov.in/api/cbic-circular-msts/fetchAllCircularsByTaxId/1000001"
+notes = "CBIC API (the one its explore pages call). Returns the full history; Digent baselines it on first read. On Linux and Docker, CBIC serves an incomplete certificate chain: set [fetch] extra_ca_file (see README). Windows fetches the missing certificate itself."
+[sources.json]
+title = "{circularName}"
+reference = "Circular No. {circularNo}"
+date = "circularDt"
+url = "https://taxinformation.cbic.gov.in/view-pdf/{id}/ENG/Circulars"
+filter = "isActive!=N"
+
+[[sources]]
+id = "cbic-gst-instructions"
+name = "CBIC: GST Instructions"
+category = "GST"
+kind = "json"
+url = "https://taxinformation.cbic.gov.in/api/cbic-instruction-msts"
+notes = "This endpoint mixes all taxes, so the filter keeps GST (tax id 1000001). CBIC API (the one its explore pages call). Returns the full history; Digent baselines it on first read. On Linux and Docker, CBIC serves an incomplete certificate chain: set [fetch] extra_ca_file (see README). Windows fetches the missing certificate itself."
+[sources.json]
+title = "{instructionName}"
+reference = "Instruction No. {instructionNo}"
+date = "instructionDt"
+url = "https://taxinformation.cbic.gov.in/view-pdf/{id}/ENG/Instructions"
+filter = "isActive!=N; tax.id=1000001"
+
+[[sources]]
+id = "cbic-customs-tariff"
+name = "CBIC: Customs Tariff Notifications"
+category = "Customs"
+kind = "json"
+url = "https://taxinformation.cbic.gov.in/api/cbic-notification-msts/fetchNotificationByCategory/1000002/Tariff"
 enabled = false
-notes = "Live test Dec 2026: TLS handshake refused for automated clients, and the page is a JavaScript application. Ships disabled; check CBIC by hand or add a feed URL."
+notes = "CBIC API (the one its explore pages call). Returns the full history; Digent baselines it on first read. On Linux and Docker, CBIC serves an incomplete certificate chain: set [fetch] extra_ca_file (see README). Windows fetches the missing certificate itself."
+[sources.json]
+title = "{notificationName}"
+reference = "Notification No. {notificationNo}"
+date = "notificationDt"
+url = "https://taxinformation.cbic.gov.in/view-pdf/{id}/ENG/Notifications"
+filter = "isActive!=N"
+
+[[sources]]
+id = "cbic-customs-nontariff"
+name = "CBIC: Customs Non-Tariff Notifications"
+category = "Customs"
+kind = "json"
+url = "https://taxinformation.cbic.gov.in/api/cbic-notification-msts/fetchNotificationByCategory/1000002/Non%20Tariff"
+enabled = false
+notes = "CBIC API (the one its explore pages call). Returns the full history; Digent baselines it on first read. On Linux and Docker, CBIC serves an incomplete certificate chain: set [fetch] extra_ca_file (see README). Windows fetches the missing certificate itself."
+[sources.json]
+title = "{notificationName}"
+reference = "Notification No. {notificationNo}"
+date = "notificationDt"
+url = "https://taxinformation.cbic.gov.in/view-pdf/{id}/ENG/Notifications"
+filter = "isActive!=N"
+
+[[sources]]
+id = "cbic-customs-circulars"
+name = "CBIC: Customs Circulars"
+category = "Customs"
+kind = "json"
+url = "https://taxinformation.cbic.gov.in/api/cbic-circular-msts/fetchAllCircularsByTaxId/1000002"
+enabled = false
+notes = "CBIC API (the one its explore pages call). Returns the full history; Digent baselines it on first read. On Linux and Docker, CBIC serves an incomplete certificate chain: set [fetch] extra_ca_file (see README). Windows fetches the missing certificate itself."
+[sources.json]
+title = "{circularName}"
+reference = "Circular No. {circularNo}"
+date = "circularDt"
+url = "https://taxinformation.cbic.gov.in/view-pdf/{id}/ENG/Circulars"
+filter = "isActive!=N"
 
 [[sources]]
 id = "mca-notifications"
@@ -88,7 +227,7 @@ name = "MCA: Notifications"
 category = "Corporate Laws"
 kind = "html"
 url = "https://www.mca.gov.in/content/mca/global/en/acts-rules/ebooks/notifications.html"
-notes = "Live test Dec 2026: the portal answers HTTP 403 to automated requests. Digent does not get around that, so this shows as 'Blocked' in every review email as a reminder to check MCA by hand. Disable it if that reminder is not wanted."
+notes = "Live test Dec 2026: MCA sits behind Akamai, which answers HTTP 403 to automated requests (headless browsers included). Digent does not get around that. It shows as Blocked in every review email as a reminder; add MCA items by hand to the draft (Add item). The Gazette of India (egazette.gov.in) carries MCA notifications as G.S.R./S.O. and is the lawful alternative to automate later."
 
 [[sources]]
 id = "icai-announcements"

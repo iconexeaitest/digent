@@ -16,6 +16,7 @@ pub struct Config {
     pub digest: DigestConfig,
     pub smtp: SmtpConfig,
     pub automation: AutomationConfig,
+    pub fetch: FetchConfig,
     pub recipients: SeedRecipients,
     /// Path of the sources file used to seed the database on first run.
     pub sources_file: String,
@@ -30,6 +31,7 @@ impl Default for Config {
             digest: DigestConfig::default(),
             smtp: SmtpConfig::default(),
             automation: AutomationConfig::default(),
+            fetch: FetchConfig::default(),
             recipients: SeedRecipients::default(),
             sources_file: "sources.toml".into(),
         }
@@ -210,6 +212,11 @@ pub struct AutomationConfig {
     pub outbox_dir: String,
     /// Env var holding the API key for /api/*. Required when binding to a non-loopback address.
     pub api_key_env: String,
+    /// Env var holding the Google Apps Script web app URL (ends in /exec) that files
+    /// each digest into Google Drive and logs it in a Sheet.
+    pub apps_script_url_env: String,
+    /// Env var holding the shared secret the Apps Script checks on every call.
+    pub apps_script_secret_env: String,
 }
 
 impl Default for AutomationConfig {
@@ -218,8 +225,19 @@ impl Default for AutomationConfig {
             webhook_url_env: "DIGENT_PA_WEBHOOK_URL".into(),
             outbox_dir: String::new(),
             api_key_env: "DIGENT_API_KEY".into(),
+            apps_script_url_env: "DIGENT_GAS_URL".into(),
+            apps_script_secret_env: "DIGENT_GAS_SECRET".into(),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FetchConfig {
+    /// PEM file with extra CA or intermediate certificates to trust when fetching
+    /// portals. Needed on Linux/Docker for portals that serve an incomplete chain
+    /// (CBIC, Dec 2026). Relative paths are read from the config folder.
+    pub extra_ca_file: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -278,6 +296,14 @@ impl Config {
 
     pub fn webhook_url(&self) -> Option<String> {
         env_nonempty(&self.automation.webhook_url_env)
+    }
+
+    pub fn apps_script_url(&self) -> Option<String> {
+        env_nonempty(&self.automation.apps_script_url_env)
+    }
+
+    pub fn apps_script_secret(&self) -> Option<String> {
+        env_nonempty(&self.automation.apps_script_secret_env)
     }
 
     pub fn smtp_password(&self) -> Option<String> {

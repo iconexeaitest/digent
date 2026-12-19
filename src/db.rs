@@ -17,13 +17,14 @@ CREATE TABLE IF NOT EXISTS sources (
     name            TEXT NOT NULL,
     category        TEXT NOT NULL,
     url             TEXT NOT NULL,
-    kind            TEXT NOT NULL CHECK (kind IN ('rss', 'html')),
+    kind            TEXT NOT NULL,
     item_selector   TEXT NOT NULL DEFAULT '',
     link_selector   TEXT NOT NULL DEFAULT '',
     include_pattern TEXT NOT NULL DEFAULT '',
     exclude_pattern TEXT NOT NULL DEFAULT '',
     enabled         INTEGER NOT NULL DEFAULT 1,
     notes           TEXT NOT NULL DEFAULT '',
+    options         TEXT NOT NULL DEFAULT '{}',
     baseline_done   INTEGER NOT NULL DEFAULT 0,
     last_run_at     TEXT,
     last_status     TEXT,
@@ -147,6 +148,27 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL
 );
 
+-- Full-text index over item titles and references, for the search assistant.
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+    title, reference, content='items', content_rowid='id', tokenize='porter unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS trg_items_fts_ai AFTER INSERT ON items BEGIN
+    INSERT INTO items_fts (rowid, title, reference) VALUES (new.id, new.title, coalesce(new.reference, ''));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_items_fts_ad AFTER DELETE ON items BEGIN
+    INSERT INTO items_fts (items_fts, rowid, title, reference) VALUES ('delete', old.id, old.title, coalesce(old.reference, ''));
+END;
+
+-- Questions the assistant could not answer, so an admin can add knowledge entries.
+CREATE TABLE IF NOT EXISTS bot_log (
+    id        INTEGER PRIMARY KEY,
+    at        TEXT NOT NULL,
+    actor     TEXT NOT NULL,
+    question  TEXT NOT NULL,
+    intent    TEXT NOT NULL,
+    results   INTEGER NOT NULL DEFAULT 0
+);
+
 -- ---- HITL guards ---------------------------------------------------------
 CREATE TRIGGER IF NOT EXISTS trg_digest_frozen
 BEFORE UPDATE OF payload_json, digest_sha256 ON digests
@@ -212,7 +234,9 @@ impl Db {
 
     fn init(conn: Connection) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        migrate(&conn).context("migrating database")?;
         conn.execute_batch(SCHEMA).context("applying schema")?;
+        conn.execute_batch("INSERT INTO items_fts (items_fts) VALUES ('rebuild');").ok();
         Ok(Self { conn: Arc::new(Mutex::new(conn)) })
     }
 
@@ -233,6 +257,39 @@ impl Db {
     }
 }
 
+/// Upgrades databases created by 0.2.0: the sources table gains an `options`
+/// column and loses the CHECK that only allowed rss/html.
+fn migrate(conn: &Connection) -> Result<()> {
+    let sql: Option<String> = conn
+        .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sources'", [], |r| r.get(0))
+        .ok();
+    let Some(sql) = sql else { return Ok(()) };
+    if sql.contains("options") {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         BEGIN;
+         CREATE TABLE sources_v2 (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, url TEXT NOT NULL,
+            kind TEXT NOT NULL, item_selector TEXT NOT NULL DEFAULT '', link_selector TEXT NOT NULL DEFAULT '',
+            include_pattern TEXT NOT NULL DEFAULT '', exclude_pattern TEXT NOT NULL DEFAULT '',
+            enabled INTEGER NOT NULL DEFAULT 1, notes TEXT NOT NULL DEFAULT '', options TEXT NOT NULL DEFAULT '{}',
+            baseline_done INTEGER NOT NULL DEFAULT 0, last_run_at TEXT, last_status TEXT, last_error TEXT,
+            last_found INTEGER, last_new INTEGER, created_at TEXT NOT NULL);
+         INSERT INTO sources_v2 (id, name, category, url, kind, item_selector, link_selector, include_pattern,
+            exclude_pattern, enabled, notes, baseline_done, last_run_at, last_status, last_error, last_found, last_new, created_at)
+         SELECT id, name, category, url, kind, item_selector, link_selector, include_pattern,
+            exclude_pattern, enabled, notes, baseline_done, last_run_at, last_status, last_error, last_found, last_new, created_at
+         FROM sources;
+         DROP TABLE sources;
+         ALTER TABLE sources_v2 RENAME TO sources;
+         COMMIT;
+         PRAGMA foreign_keys = ON;",
+    )?;
+    Ok(())
+}
+
 pub fn now_utc() -> String {
     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
@@ -243,4 +300,15 @@ pub fn audit(conn: &Connection, actor: &str, action: &str, digest_id: Option<&st
         rusqlite::params![now_utc(), actor, action, digest_id, detail],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod fts_probe {
+    #[test]
+    fn fts5_available() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE VIRTUAL TABLE t USING fts5(a); INSERT INTO t VALUES ('hello world');").unwrap();
+        let n: i64 = c.query_row("SELECT count(*) FROM t WHERE t MATCH 'hello'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
 }

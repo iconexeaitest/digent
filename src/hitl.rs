@@ -185,6 +185,107 @@ pub fn set_item_included(app: &AppRef, id: &str, item_id: i64, included: bool, a
     )
 }
 
+/// An item typed in by staff for a portal Digent cannot read (MCA, CBDT).
+#[derive(Debug, serde::Deserialize)]
+pub struct ManualItem {
+    pub category: String,
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub reference: String,
+    #[serde(default)]
+    pub published: String,
+}
+
+/// Adds a hand-entered item to a Draft. It is stored like a fetched item (under a
+/// per-category "manual" source) so it carries over, is claimed on approval and is
+/// searchable. Coverage is untouched: the portal still shows as Blocked.
+pub fn add_manual_item(app: &AppRef, id: &str, m: &ManualItem, actor: &str) -> AppResult<Digest> {
+    let title = crate::extract::collapse(m.title.trim());
+    let category = crate::extract::collapse(m.category.trim());
+    let url = m.url.trim();
+    if title.chars().count() < 5 || title.len() > 600 {
+        return Err(AppError::BadRequest("title must be 5 to 600 characters".into()));
+    }
+    if category.is_empty() || category.len() > 60 {
+        return Err(AppError::BadRequest("choose a section".into()));
+    }
+    match url::Url::parse(url) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => {}
+        _ => return Err(AppError::BadRequest("link must be an http(s) URL to the official document".into())),
+    }
+    let published = if m.published.trim().is_empty() {
+        None
+    } else {
+        Some(
+            crate::extract::find_date(m.published.trim())
+                .ok_or_else(|| AppError::BadRequest("date not understood; use 2026-12-19 or 19/12/2026".into()))?
+                .to_string(),
+        )
+    };
+    let reference = Some(crate::extract::collapse(m.reference.trim())).filter(|r| !r.is_empty());
+    let mut d = get(app, id)?;
+    if d.status != "Draft" {
+        return Err(AppError::Conflict(format!("digest is {}; only a Draft can be edited (recall it first)", d.status)));
+    }
+    let slug: String = category
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let source_id = format!("manual-{}", slug.trim_matches('-'));
+    let key = sha256_hex(format!("{}|{}", url, title.to_lowercase()).as_bytes());
+    let now = now_utc();
+    let item_id: i64 = app
+        .db
+        .tx(|c| {
+            c.execute(
+                "INSERT OR IGNORE INTO sources (id, name, category, url, kind, enabled, notes, created_at)
+                 VALUES (?1, 'Added by hand', ?2, 'manual:', 'manual', 1, 'Items typed in by staff', ?3)",
+                params![source_id, category, now],
+            )?;
+            c.execute(
+                "INSERT INTO items (source_id, item_key, url, title, published, reference, first_seen_at, snapshot_sha256)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'manual')
+                 ON CONFLICT (source_id, item_key) DO NOTHING",
+                params![source_id, key, url, title, published, reference, now],
+            )?;
+            let iid: i64 = c.query_row(
+                "SELECT id FROM items WHERE source_id = ?1 AND item_key = ?2",
+                params![source_id, key],
+                |r| r.get(0),
+            )?;
+            Ok(iid)
+        })
+        .map_err(lift)?;
+    if d.payload.sections.iter().any(|s| s.items.iter().any(|i| i.item_id == item_id)) {
+        return Err(AppError::Conflict("that item is already in this digest".into()));
+    }
+    let item = crate::compiler::PayloadItem {
+        item_id,
+        title,
+        url: url.to_string(),
+        published,
+        reference,
+        source_id,
+        source_name: "Added by hand".into(),
+        first_seen: now,
+        snapshot_sha256: "manual".into(),
+        included: true,
+    };
+    let order = &app.cfg.digest.section_order;
+    match d.payload.sections.iter_mut().find(|s| s.category.eq_ignore_ascii_case(&category)) {
+        Some(s) => s.items.push(item),
+        None => {
+            d.payload.sections.push(crate::compiler::Section { category: category.clone(), items: vec![item] });
+            d.payload.sections.sort_by_key(|s| {
+                (order.iter().position(|o| o.eq_ignore_ascii_case(&s.category)).unwrap_or(usize::MAX), s.category.to_lowercase())
+            });
+        }
+    }
+    save_draft_payload(app, id, &d.payload, actor, "digest.item_added_by_hand", &item_id.to_string())
+}
+
 pub fn set_note(app: &AppRef, id: &str, note: &str, actor: &str) -> AppResult<Digest> {
     if note.len() > 4000 {
         return Err(AppError::BadRequest("note is limited to 4000 characters".into()));
@@ -209,6 +310,32 @@ pub struct DeliveryReport {
 impl DeliveryReport {
     fn new() -> Self {
         Self { delivered: vec![], failed: vec![] }
+    }
+}
+
+/// Files an event in Google Drive when the Apps Script channel is set. Never fails the caller.
+async fn to_drive(app: &AppRef, d: &Digest, event: &str, mut body: serde_json::Value, with_html: bool) {
+    if !automation::drive_enabled(&app.cfg) {
+        return;
+    }
+    if let Some(o) = body.as_object_mut() {
+        o.insert("digest_id".into(), json!(d.id));
+        o.insert("digest_sha256".into(), json!(d.digest_sha256));
+        o.insert("subject".into(), json!(d.subject));
+        o.insert("status".into(), json!(d.status));
+        o.insert("period_start".into(), json!(d.period_start));
+        o.insert("period_end".into(), json!(d.period_end));
+        o.insert("included_items".into(), json!(d.payload.included_count()));
+        if with_html {
+            o.insert("html".into(), json!(render_html(&d.payload, Audience::Client, None)));
+        }
+    }
+    if let Some(r) = automation::emit_drive(&app.cfg, &app.http, event, &body).await {
+        let r = r.map_err(|e| format!("{e:#}"));
+        if let Err(e) = &r {
+            tracing::warn!("Google Drive archive failed for {}: {e}", d.id);
+        }
+        record_dispatch(app, d, "event", "google_apps_script", 0, &r);
     }
 }
 
@@ -312,6 +439,7 @@ pub async fn send_review_requests(app: &AppRef, id: &str, actor: &str) -> AppRes
         }
     }
 
+    to_drive(app, &d, "digest.review_requested", json!({"reviewers": seniors.len()}), false).await;
     if automation::enabled(&app.cfg) {
         let body = json!({
             "digest_id": d.id,
@@ -502,6 +630,10 @@ pub async fn decide(
         .map_err(lift)?;
 
     let d = get(app, id)?;
+    {
+        let ev = if decision == Decision::Approve { "digest.approved" } else { "digest.rejected" };
+        to_drive(app, &d, ev, json!({"decided_by": reviewer, "note": note.trim()}), decision == Decision::Approve).await;
+    }
     if automation::enabled(&app.cfg) {
         let ev = if decision == Decision::Approve { "digest.approved" } else { "digest.rejected" };
         let body = json!({"digest_id": d.id, "digest_sha256": d.digest_sha256, "subject": d.subject,
@@ -633,6 +765,10 @@ pub async fn release(app: &AppRef, id: &str, actor: &str) -> AppResult<DeliveryR
             Ok(())
         })
         .map_err(lift)?;
+    if report.failed.is_empty() {
+        let d = get(app, id)?;
+        to_drive(app, &d, "digest.sent", json!({"approved_by": d.decided_by, "deliveries": report.delivered.len()}), false).await;
+    }
     Ok(report)
 }
 
@@ -804,5 +940,28 @@ mod tests {
         let rev = revise(&app, &id, "t").unwrap();
         let r = get(&app, &rev).unwrap();
         assert_eq!((r.status.as_str(), r.revision, r.parent_id.as_deref()), ("Draft", 2, Some(id.as_str())));
+    }
+
+    #[tokio::test]
+    async fn manual_item_joins_draft_and_is_frozen_after_submit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = test_app(tmp.path());
+        let id = crate::pipeline::compile(&app, None, "test").unwrap();
+        let m = ManualItem {
+            category: "Corporate Laws".into(),
+            title: "Companies (Accounts) Amendment Rules, 2026".into(),
+            url: "https://www.mca.gov.in/bin/dms/getdocument?doc=abc".into(),
+            reference: "G.S.R. 812(E)".into(),
+            published: "18/12/2026".into(),
+        };
+        let d = add_manual_item(&app, &id, &m, "t").unwrap();
+        let sec = d.payload.sections.iter().find(|s| s.category == "Corporate Laws").unwrap();
+        assert_eq!(sec.items[0].published.as_deref(), Some("2026-12-18"));
+        assert!(add_manual_item(&app, &id, &m, "t").is_err(), "duplicate refused");
+        // hidden from the Sources list
+        assert!(crate::sources::list(&app.db).unwrap().iter().all(|s| !s.input.id.starts_with("manual-")));
+        submit(&app, &id, "t").await.unwrap();
+        let m2 = ManualItem { title: "Another item for the digest".into(), ..m };
+        assert!(matches!(add_manual_item(&app, &id, &m2, "t"), Err(AppError::Conflict(_))));
     }
 }
