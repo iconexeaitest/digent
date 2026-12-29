@@ -39,7 +39,7 @@ const HELP = (() => {
       <p>If a page is refused or builds itself in the browser, add it as a portal to check by hand. For any ministry's rules, use A ministry in the Gazette of India.</p>
       <h3>What the results mean</h3><ul><li><b>Read</b>: the list was read. Zero new items means nothing new.</li><li><b>Nothing matched</b>: the page opened but its layout may have changed.</li><li><b>Blocked by portal</b>: it refused the request.</li><li><b>Needs a hand check</b>: nobody has recorded one for this period.</li></ul>` },
     { id: "email", title: "Email and links", html: `
-      <p>At first Digent writes emails to the <code>outbox</code> folder instead of sending them, so you can try everything safely.</p>
+      <p>At first Digent writes emails to the folder <code>data/mail-outbox</code> instead of sending them, so you can try everything safely.</p>
       <h3>Sending through SMTP</h3><ol><li>Open <code>digent.toml</code> in the Digent folder and fill in the <code>[smtp]</code> part.</li><li>Put the password in the environment variable <code>DIGENT_SMTP_PASSWORD</code>, never in the file.</li><li>Restart Digent, then send a test email under Settings.</li></ol>
       <h3>Reviewers on another PC</h3><p>Set <code>public_url</code> to an address they can open. Over the internet use https through a reverse proxy.</p>
       <h3>Power Automate and Google Drive</h3><p>Both are described in the <code>docs</code> folder of the repository. Power Automate signs in with <code>DIGENT_API_KEY</code>.</p>` },

@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Digent 2.0 build plan</title>
+<style>
+:root{--ink:#161616;--soft:#525252;--line:#e0e0e0;--bg:#f4f4f4;--card:#fff;--blue:#0f62fe;--green:#198038;--amber:#8e6a00;--red:#da1e28}
+@media (prefers-color-scheme:dark){:root{--ink:#f4f4f4;--soft:#c6c6c6;--line:#393939;--bg:#161616;--card:#262626;--blue:#78a9ff;--green:#42be65;--amber:#f1c21b;--red:#ff8389}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Open Sans","Segoe UI",Arial,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:48px 24px 80px}
+h1,h2{font-family:Montserrat,"Open Sans","Segoe UI",Arial,sans-serif;font-weight:500;line-height:1.25}
+h1{font-size:36px;margin:0 0 12px}h2{font-size:24px;margin:56px 0 12px}h3{font-size:16px;margin:0 0 4px}
+p{max-width:76ch;margin:0 0 14px}.lead{font-size:18px;color:var(--soft)}
+nav{display:flex;flex-wrap:wrap;gap:4px 20px;margin:24px 0 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+a{color:var(--blue)}a:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.scroll{overflow-x:auto;background:var(--card)}table{border-collapse:collapse;width:100%;min-width:640px;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:12px 16px;border-bottom:1px solid var(--line)}th{font-weight:600;background:var(--line)}
+.s{white-space:nowrap;font-weight:600}.ok{color:var(--green)}.no{color:var(--red)}.part{color:var(--amber)}
+.flow{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;margin:20px 0;padding:0;list-style:none;counter-reset:n}
+.flow li{background:var(--card);padding:16px;border-top:3px solid var(--blue);counter-increment:n}.flow li.person{border-top-color:var(--ink)}
+.flow b{display:block}.flow span{font-size:14px;color:var(--soft)}.key{font-size:14px;color:var(--soft)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:2px}.two>div{background:var(--card);padding:20px}.two ul{margin:8px 0 0;padding-left:20px}
+code{font-family:"IBM Plex Mono",Consolas,monospace;font-size:.92em}
+@media(max-width:760px){.flow,.two{grid-template-columns:1fr}h1{font-size:28px}}
+</style>
+</head>
+<body><main>
+<h1>Digent 2.0 build plan</h1>
+<p class="lead">Read the MCA notifications lawfully, put a dashboard first, give each person a role, and hand it over as an x64 Windows app and a Docker container. The senior's approval stays the only way to a client.</p>
+<nav><a href="#mca">MCA</a><a href="#flow">Weekly flow</a><a href="#roles">Roles</a><a href="#design">Interface</a><a href="#security">Security</a><a href="#work">Work and acceptance</a><a href="#rules">Fixed rules</a><a href="#open">Open points</a></nav>
+
+<h2 id="mca">MCA: what the note claims, and the decision</h2>
+<p>The note "MCA Notification Scraping Guide for Rust Backends" explains the failure well. Its remedies work by pretending to be a person's browser. Digent does not do that: the site has said no to programs, the disguise breaks at the next firewall update, and an office that signs compliance work would have to answer for it.</p>
+<div class="scroll"><table>
+<tr><th>Claim in the note</th><th>Finding</th><th>In Digent</th></tr>
+<tr><td>MCA runs on Adobe Experience Manager behind an Akamai firewall that drops programs</td><td>Right. The site answers HTTP 403 "Access Denied" from Akamai.</td><td class="s ok">Reported as is</td></tr>
+<tr><td>A headless Chromium clears the firewall by itself</td><td>Not in our tests. A plain headless Chromium gets the same 403. The note's code adds <code>--disable-blink-features=AutomationControlled</code>, which hides that a program is driving.</td><td class="s no">Not built</td></tr>
+<tr><td><code>rquest</code> copies Chrome's TLS fingerprint</td><td>That is impersonation to defeat a block.</td><td class="s no">Not built</td></tr>
+<tr><td>Route through an Indian residential proxy</td><td>Hides who is asking.</td><td class="s no">Not built</td></tr>
+<tr><td>Use aggregators such as TaxGuru</td><td>Second-hand text, delayed. An official source exists.</td><td class="s no">Not needed</td></tr>
+<tr><td>Keep a hash of each notice to find new ones</td><td>Sound.</td><td class="s ok">In use since 0.2</td></tr>
+<tr><td>Text recognition for scanned PDFs</td><td>Useful only for full text. Digent lists the title and the link.</td><td class="s part">Later, if wanted</td></tr>
+</table></div>
+<p style="margin-top:20px"><b>Decision.</b> Companies Act rules and notifications take effect by publication in the Gazette of India. Digent reads them there, by ministry and date, with the link to the signed PDF. On 29 December 2026 it found the Companies (Indian Accounting Standards) Second Amendment Rules, 2026, G.S.R. 1068(E). General Circulars are not gazetted, so a person opens the MCA page once a week, copies the list and pastes it; Digent picks out what is new and records who checked.</p>
+
+<h2 id="flow">The weekly flow</h2>
+<ol class="flow"><li><b>Read</b><span>RSS, data, pages and Gazette. 13 lists, side by side.</span></li><li class="person"><b>Hand check</b><span>A worker pastes the MCA circulars.</span></li><li class="person"><b>Draft</b><span>A worker removes what clients do not need.</span></li><li class="person"><b>Review</b><span>A senior approves this exact version, or rejects it with a reason.</span></li><li><b>Release</b><span>Email or Power Automate, once per client. Drive archive.</span></li></ol>
+<p class="key">Blue: Digent. Black: a person.</p>
+
+<h2 id="roles">Roles</h2>
+<div class="scroll"><table>
+<tr><th>Who may</th><th>Worker</th><th>Reviewer</th><th>Admin</th></tr>
+<tr><td>Read portals, edit the draft, hand checks, send for review</td><td>yes</td><td>no</td><td>yes</td></tr>
+<tr><td>Approve or reject</td><td>no</td><td>yes</td><td>yes</td></tr>
+<tr><td>Release an approved digest</td><td>yes</td><td>yes</td><td>yes</td></tr>
+<tr><td>Add sources and client addresses</td><td>yes</td><td>no</td><td>yes</td></tr>
+<tr><td>Read the audit log</td><td>no</td><td>yes</td><td>yes</td></tr>
+<tr><td>Users, senior reviewers, settings</td><td>no</td><td>no</td><td>yes</td></tr>
+</table></div>
+<p style="margin-top:14px">Nobody approves a draft they sent for review. The first admin is created on the first page; the others by the admin.</p>
+
+<h2 id="design">Interface</h2>
+<p>Carbon Design System rather than Ant Design. Carbon is made for dense work screens, its white and g100 themes give light and dark with tested contrast, and its icons can be built in under the Apache licence. Digent uses the tokens and patterns in plain CSS, so there is no JavaScript framework to maintain and nothing is loaded from the internet.</p>
+<p>The dashboard answers three questions in order: where is this week's digest, what must I do next, and what can I not rely on. Then come notices by regulator over twelve weeks and the record of each portal.</p>
+
+<h2 id="security">Security</h2>
+<div class="two"><div><h3>People and sessions</h3><ul><li>Argon2id password hashes, lock after five failures</li><li>Sessions end after 60 idle minutes or 12 hours</li><li>A switched-off user is out at once</li><li>First page needs the key when others can reach the port</li></ul></div>
+<div><h3>Network and pages</h3><ul><li>Only this PC by default</li><li>Token and origin checked on each change</li><li>Strict content policy, no outside scripts</li><li>Source addresses cannot lead into the office network</li></ul></div>
+<div><h3>Approval</h3><ul><li>Bound to the SHA-256 of the draft</li><li>Database triggers refuse a send without approval</li><li>Review links work once and expire</li></ul></div>
+<div><h3>Records and secrets</h3><ul><li>Audit entries are chained; a changed one is named</li><li>Secrets only in environment variables</li><li>Container: read-only, no privileges, no shell</li></ul></div></div>
+
+<h2 id="work">Work and acceptance</h2>
+<div class="scroll"><table>
+<tr><th>Work</th><th>Accepted when</th><th>State</th></tr>
+<tr><td>Gazette reader, hand checks with paste-in</td><td>A known G.S.R. is found live; a pasted circular reaches the draft</td><td class="s ok">Done</td></tr>
+<tr><td>Users, roles, sessions, second person</td><td>Each role is refused what it may not do, tested both ways</td><td class="s ok">Done</td></tr>
+<tr><td>Interface and dashboard</td><td>Figures agree with the stored notices; works on a phone and in dark</td><td class="s ok">Done</td></tr>
+<tr><td>Help inside the app</td><td>Nine topics with screenshots of this version</td><td class="s ok">Done</td></tr>
+<tr><td>x64 Windows app and installer</td><td>Installs without administrator, opens its window, leaves data on removal</td><td class="s ok">Done</td></tr>
+<tr><td>Docker Compose</td><td><code>tests/compose.sh</code> passes from an empty folder</td><td class="s ok">Done</td></tr>
+<tr><td>Tests</td><td>52 cases pass on Linux and Windows; every reachable portal read live</td><td class="s ok">Done</td></tr>
+<tr><td>Papers</td><td>Test cases, test report, user guide, Rust walkthrough</td><td class="s ok">Done</td></tr>
+</table></div>
+
+<h2 id="rules">Fixed rules</h2>
+<p>These do not change unless the owner asks for it by name: no client email without an approval of that exact draft; the triggers and the append-only audit log stay; no generated text; a portal that refuses is reported as blocked; secrets never go into a file.</p>
+
+<h2 id="open">Open points</h2>
+<div class="scroll"><table>
+<tr><th>Point</th><th>Who</th><th>Why it matters</th></tr>
+<tr><td>Try SMTP, Power Automate and Drive with real accounts</td><td>Office</td><td>Tested only against stand-ins</td></tr>
+<tr><td>First weekly MCA hand check on the real page</td><td>Office</td><td>The paste was tested with a copy of the table</td></tr>
+<tr><td>Test the two lists of incometaxindia.gov.in</td><td>Office</td><td>Not reachable from the test network; switched off until then</td></tr>
+<tr><td>Code-signing certificate for the installer</td><td>Office</td><td>Removes the Windows warning</td></tr>
+<tr><td>Ask MCA for a feed or permission for automated reading</td><td>Office</td><td>The only proper way to drop the hand check</td></tr>
+<tr><td>Replace the unmaintained library <code>chrono</code></td><td>Development</td><td>No known weakness today</td></tr>
+</table></div>
+</main></body></html>
