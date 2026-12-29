@@ -74,7 +74,7 @@ Open <http://localhost:8080>. The first page asks for the key once, so nobody el
 | Senior reviewers, users, settings | no | no | yes |
 | Audit log | no | yes | yes |
 
-Nobody approves a draft they sent for review themselves. An admin who works alone can switch that rule off in Settings; the audit log records it.
+Nobody approves a draft they sent for review themselves. An admin who works alone can switch that rule off under Users; the audit log records it.
 
 Forgotten admin password: `digent-server.exe reset-password NAME`, or `docker compose run --rm digent reset-password NAME`.
 

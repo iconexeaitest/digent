@@ -646,7 +646,7 @@ pub async fn decide(
             }
             if decision == Decision::Approve && second_person_required(c) && same_person(c, id, who)? {
                 return Err(anyhow::Error::new(AppError::Forbidden(
-                    "You sent this digest for review, so someone else must approve it. An admin can change this rule under Settings.".into(),
+                    "You sent this digest for review, so someone else must approve it. An admin can change this rule under Users.".into(),
                 )));
             }
             if let Some(th) = &token_hash {

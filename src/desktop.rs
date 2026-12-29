@@ -23,7 +23,8 @@ mod win {
     use tao::dpi::LogicalSize;
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoop};
-    use tao::window::WindowBuilder;
+    use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
+    use tao::window::{Icon, WindowBuilder};
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
     const TITLE: &str = "Digent";
@@ -75,8 +76,11 @@ mod win {
         let url = runtime.block_on(digent::start_desktop(&home))?;
 
         let events = EventLoop::new();
+        // The icon that build.rs puts into the program has number 1.
         let window = WindowBuilder::new()
             .with_title(TITLE)
+            .with_window_icon(Icon::from_resource(1, None).ok())
+            .with_taskbar_icon(Icon::from_resource(1, None).ok())
             .with_inner_size(LogicalSize::new(1360.0, 860.0))
             .with_min_inner_size(LogicalSize::new(420.0, 480.0))
             .build(&events)?;
