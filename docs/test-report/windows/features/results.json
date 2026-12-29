@@ -1,0 +1,888 @@
+{
+ "at": "2026-12-29T04:29:39.555Z",
+ "platform": "Windows_NT 10.0.26100 x64",
+ "version": "digent 2.0.0",
+ "missing": [],
+ "results": [
+  {
+   "id": "AUTH-01",
+   "area": "Sign-in",
+   "title": "First start creates the admin",
+   "steps": "Open Digent on a fresh install. Fill in name, user name and password.",
+   "expected": "The set-up form appears once. The admin lands on the dashboard.",
+   "status": "Pass",
+   "observed": "Admin created, dashboard shown",
+   "ms": 1377,
+   "shots": [
+    {
+     "file": "setup.png",
+     "caption": "First start: the admin is created"
+    },
+    {
+     "file": "dashboard-empty.png",
+     "caption": "The empty dashboard names the first step"
+    }
+   ]
+  },
+  {
+   "id": "AUTH-02",
+   "area": "Sign-in",
+   "title": "Weak passwords are refused",
+   "steps": "Try a short password, a common one and one that contains the user name.",
+   "expected": "All three are refused with a reason.",
+   "status": "Pass",
+   "observed": "the password needs at least 12 characters; that password is too easy to guess; try four unrelated words; the password must not contain the user name",
+   "ms": 338,
+   "shots": [
+    {
+     "file": "record-AUTH-02.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "AUTH-03",
+   "area": "Sign-in",
+   "title": "A second set-up is refused",
+   "steps": "Call set-up again after the admin exists.",
+   "expected": "Refused. No second admin is created.",
+   "status": "Pass",
+   "observed": "409: Digent already has an admin; sign in instead",
+   "ms": 259,
+   "shots": [
+    {
+     "file": "record-AUTH-03.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "USER-01",
+   "area": "Users",
+   "title": "Admin adds a reviewer and a worker",
+   "steps": "Users, Add a user, choose the role, give a temporary password.",
+   "expected": "Both appear in the list with their roles.",
+   "status": "Pass",
+   "observed": "asha: admin, ravi: reviewer, meena: worker",
+   "ms": 5881,
+   "shots": [
+    {
+     "file": "user-add.png",
+     "caption": "Adding the reviewer"
+    },
+    {
+     "file": "users.png",
+     "caption": "Users with their roles"
+    }
+   ]
+  },
+  {
+   "id": "USER-02",
+   "area": "Users",
+   "title": "Temporary password must be replaced",
+   "steps": "Sign in as the worker with the temporary password. Call the API before changing it.",
+   "expected": "Digent asks for a new password first and refuses everything else until then.",
+   "status": "Pass",
+   "observed": "Before the change: 403, set your own password first. Afterwards both work",
+   "ms": 1521,
+   "shots": [
+    {
+     "file": "first-password.png",
+     "caption": "The worker must choose an own password"
+    }
+   ]
+  },
+  {
+   "id": "USER-03",
+   "area": "Users",
+   "title": "The last admin cannot be removed",
+   "steps": "Change the only admin to worker, then switch it off.",
+   "expected": "Both refused.",
+   "status": "Pass",
+   "observed": "this is the only active admin; make another admin first",
+   "ms": 240,
+   "shots": [
+    {
+     "file": "record-USER-03.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "USER-04",
+   "area": "Users",
+   "title": "A switched-off user is signed out at once",
+   "steps": "Switch off a signed-in user, then use their open session.",
+   "expected": "The session stops working.",
+   "status": "Pass",
+   "observed": "Session answered 401 straight after",
+   "ms": 328,
+   "shots": [
+    {
+     "file": "record-USER-04.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "AUTH-04",
+   "area": "Sign-in",
+   "title": "Lock-out after five wrong passwords",
+   "steps": "Enter five wrong passwords, then the right one.",
+   "expected": "The sixth attempt is refused for 15 minutes, right password or not.",
+   "status": "Pass",
+   "observed": "Too many failed attempts. Try again in 15 minutes.",
+   "ms": 1169,
+   "shots": [
+    {
+     "file": "locked.png",
+     "caption": "Locked after five wrong passwords"
+    }
+   ]
+  },
+  {
+   "id": "ROLE-01",
+   "area": "Users",
+   "title": "Worker cannot approve, manage users or read the audit log",
+   "steps": "As worker, call decision, users, audit, settings, source delete and senior recipient.",
+   "expected": "Every call is refused with 403.",
+   "status": "Pass",
+   "observed": "7 calls, all 403",
+   "ms": 279,
+   "shots": [
+    {
+     "file": "record-ROLE-01.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "ROLE-02",
+   "area": "Users",
+   "title": "Reviewer cannot change the draft or start a run",
+   "steps": "As reviewer, call run, note, item, submit, hand check and source save.",
+   "expected": "Every call is refused with 403.",
+   "status": "Pass",
+   "observed": "7 calls, all 403",
+   "ms": 286,
+   "shots": [
+    {
+     "file": "record-ROLE-02.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "ROLE-03",
+   "area": "Users",
+   "title": "Each role sees its own menu",
+   "steps": "Sign in as worker and as reviewer.",
+   "expected": "The worker has no Audit log or Users; the reviewer has no Hand checks or Users.",
+   "status": "Pass",
+   "observed": "Worker: Dashboard, Digests, Hand checks, Sources, Recipients, Settings, Help. Reviewer: Dashboard, Digests, Sources, Recipients, Audit log, Settings, Help",
+   "ms": 1019,
+   "shots": [
+    {
+     "file": "dashboard-worker.png",
+     "caption": "The worker's dashboard"
+    },
+    {
+     "file": "dashboard-reviewer.png",
+     "caption": "The reviewer's dashboard"
+    }
+   ]
+  },
+  {
+   "id": "SRC-01",
+   "area": "Sources",
+   "title": "Add a portal from its address",
+   "steps": "Add a source, A portal page or feed, paste the address, look at the proposal, save.",
+   "expected": "Digent finds the list with dates and saves the source.",
+   "status": "Pass",
+   "observed": "4 dated circulars found, menu links left out",
+   "ms": 1615,
+   "shots": [
+    {
+     "file": "sources.png",
+     "caption": "The source list"
+    },
+    {
+     "file": "source-kinds.png",
+     "caption": "Three ways to add a source"
+    },
+    {
+     "file": "wizard.png",
+     "caption": "What Digent found on the page"
+    }
+   ]
+  },
+  {
+   "id": "SRC-02",
+   "area": "Sources",
+   "title": "A refusing page gives a clear reason",
+   "steps": "Paste the address of a page that answers 403.",
+   "expected": "Digent says the portal refuses automated readers and points to the hand check.",
+   "status": "Pass",
+   "observed": "The portal refused automated requests. Digent does not get around that. Use Add a hand check instead: Digent reminds you each week, and reads the list you copy from your browser.",
+   "ms": 683,
+   "shots": [
+    {
+     "file": "wizard-refused.png",
+     "caption": "A page that refuses automated readers"
+    }
+   ]
+  },
+  {
+   "id": "SRC-03",
+   "area": "Sources",
+   "title": "Test a source without saving",
+   "steps": "Edit a source, press Test without saving.",
+   "expected": "The items appear. Nothing is stored.",
+   "status": "Pass",
+   "observed": "3 items shown, nothing stored",
+   "ms": 621,
+   "shots": [
+    {
+     "file": "source-test.png",
+     "caption": "Testing a source"
+    }
+   ]
+  },
+  {
+   "id": "SRC-04",
+   "area": "Sources",
+   "title": "Export and import",
+   "steps": "Export the list, delete one source, import the file.",
+   "expected": "The deleted source is back.",
+   "status": "Pass",
+   "observed": "7 sources imported, the deleted one is back",
+   "ms": 284,
+   "shots": [
+    {
+     "file": "record-SRC-04.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "RUN-01",
+   "area": "Weekly run",
+   "title": "Reading the portals makes a draft",
+   "steps": "Press Read portals now.",
+   "expected": "The feed, the web page and the data source are read; a draft opens with this week's items.",
+   "status": "Pass",
+   "observed": "Draft with 10 items from three portals",
+   "ms": 9484,
+   "shots": [
+    {
+     "file": "dashboard.png",
+     "caption": "The dashboard after a run"
+    },
+    {
+     "file": "dashboard-full.png",
+     "caption": "The whole dashboard"
+    }
+   ]
+  },
+  {
+   "id": "RUN-02",
+   "area": "Weekly run",
+   "title": "A portal that fails is shown",
+   "steps": "Include a portal that answers 403 and one built in the browser.",
+   "expected": "Dashboard and draft show Blocked and Needs a browser. The other portals are not affected.",
+   "status": "Pass",
+   "observed": "mca-notifications: needs_check, app: js_only, refuse: blocked, 127-circulars: ok, other-check: needs_check, feed: ok, law: ok",
+   "ms": 460,
+   "shots": [
+    {
+     "file": "coverage.png",
+     "caption": "Portal coverage with one refusal and one page that needs a browser"
+    }
+   ]
+  },
+  {
+   "id": "RUN-03",
+   "area": "Weekly run",
+   "title": "A second run adds nothing twice",
+   "steps": "Run again without any change on the portals.",
+   "expected": "No new items. The draft holds the same number.",
+   "status": "Pass",
+   "observed": "New items: 0. Draft still 10",
+   "ms": 268,
+   "shots": [
+    {
+     "file": "record-RUN-03.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "RUN-04",
+   "area": "Weekly run",
+   "title": "A list that may be cut short is flagged",
+   "steps": "Read a feed where every entry is new.",
+   "expected": "The source is read, with a warning to look at the portal once.",
+   "status": "Pass",
+   "observed": "All 6 notices listed are new, so earlier ones from this period may no longer be on the list. Look at the portal once.",
+   "ms": 460,
+   "shots": [
+    {
+     "file": "sources-warning.png",
+     "caption": "The source list after the run, with the warning"
+    }
+   ]
+  },
+  {
+   "id": "DASH-01",
+   "area": "Dashboard",
+   "title": "Charts agree with the stored notices",
+   "steps": "Compare the heat map totals with the notices served by the test portals.",
+   "expected": "The counts match.",
+   "status": "Pass",
+   "observed": "GST 4, SEBI 3, RBI / FEMA 6, as served",
+   "ms": 546,
+   "shots": [
+    {
+     "file": "heatmap.png",
+     "caption": "Notices by section and week, with the detail on pointing"
+    }
+   ]
+  },
+  {
+   "id": "DRAFT-01",
+   "area": "Draft",
+   "title": "Leave out an item",
+   "steps": "Untick an item.",
+   "expected": "It leaves the client preview and the version number of the content changes.",
+   "status": "Pass",
+   "observed": "9 of 10 included, version changed",
+   "ms": 1177,
+   "shots": [
+    {
+     "file": "draft.png",
+     "caption": "The draft and what clients will get"
+    }
+   ]
+  },
+  {
+   "id": "DRAFT-02",
+   "area": "Draft",
+   "title": "Add a note and an item by hand",
+   "steps": "Write a note, add an item with an official link.",
+   "expected": "Both appear in the preview. A link that is not http or https is refused.",
+   "status": "Pass",
+   "observed": "Both in the client preview. javascript: link: link must be an http(s) URL to the official document",
+   "ms": 1134,
+   "shots": [
+    {
+     "file": "item-add.png",
+     "caption": "Adding an item by hand"
+    }
+   ]
+  },
+  {
+   "id": "CHECK-01",
+   "area": "Hand checks",
+   "title": "Paste the list copied from MCA",
+   "steps": "Copy a table from the page, paste it, tick the new row, record.",
+   "expected": "Titles, dates, links and references are picked out. The ticked item joins the draft. Coverage says who checked.",
+   "status": "Pass",
+   "observed": "\"General Circular No. 09/2026: Relaxation of additional fees for annual filing\" joined the draft. Coverage: Checked by meena. 1 added.",
+   "ms": 966,
+   "shots": [
+    {
+     "file": "checks.png",
+     "caption": "Hand checks due"
+    },
+    {
+     "file": "check-paste.png",
+     "caption": "The pasted MCA list; the circular of this period is ticked"
+    }
+   ]
+  },
+  {
+   "id": "CHECK-02",
+   "area": "Hand checks",
+   "title": "Nothing new",
+   "steps": "Press Nothing new this week for another portal.",
+   "expected": "The check is recorded with nothing added.",
+   "status": "Pass",
+   "observed": "Recorded. No hand check is due any more",
+   "ms": 1606,
+   "shots": [
+    {
+     "file": "checks-done.png",
+     "caption": "Both hand checks are recorded"
+    }
+   ]
+  },
+  {
+   "id": "REV-01",
+   "area": "Review",
+   "title": "Sending for review emails the seniors",
+   "steps": "As worker, send for review.",
+   "expected": "Each senior gets an own link. The draft is locked.",
+   "status": "Pass",
+   "observed": "Two emails with different links. A late edit: digest is PendingReview; only a Draft can be edited (recall it first)",
+   "ms": 1041,
+   "shots": [
+    {
+     "file": "recipients.png",
+     "caption": "Senior reviewers and clients"
+    },
+    {
+     "file": "submitted.png",
+     "caption": "Sent for review: the content is locked"
+    }
+   ]
+  },
+  {
+   "id": "REV-02",
+   "area": "Review",
+   "title": "Opening the link decides nothing",
+   "steps": "Open the emailed link without pressing a button.",
+   "expected": "The page shows the digest. The status stays With the reviewer.",
+   "status": "Pass",
+   "observed": "Digest shown, status unchanged",
+   "ms": 766,
+   "shots": [
+    {
+     "file": "review.png",
+     "caption": "The page behind the emailed link"
+    }
+   ]
+  },
+  {
+   "id": "REV-03",
+   "area": "Review",
+   "title": "Rejecting needs a reason and allows a revision",
+   "steps": "Reject from the emailed link without, then with a reason. Prepare a revision.",
+   "expected": "Without a reason it is refused. With one the digest goes back, and a revision opens.",
+   "status": "Pass",
+   "observed": "Refused without a reason (400). Rejected with one. Revision 2 opened",
+   "ms": 1444,
+   "shots": [
+    {
+     "file": "review-rejected.png",
+     "caption": "After rejecting from the link"
+    },
+    {
+     "file": "rejected.png",
+     "caption": "The office sees the reason"
+    }
+   ]
+  },
+  {
+   "id": "REV-04",
+   "area": "Review",
+   "title": "A used link is dead",
+   "steps": "Open the same link again.",
+   "expected": "It is refused and no longer shows the digest.",
+   "status": "Pass",
+   "observed": "Page 410 without the digest, preview 403, second decision 409",
+   "ms": 606,
+   "shots": [
+    {
+     "file": "review-used.png",
+     "caption": "The same link opened again"
+    }
+   ]
+  },
+  {
+   "id": "REV-05",
+   "area": "Review",
+   "title": "The person who sent it cannot approve",
+   "steps": "Admin sends a digest and tries to approve it.",
+   "expected": "Refused. Status unchanged.",
+   "status": "Pass",
+   "observed": "You sent this digest for review, so someone else must approve it. An admin can change this rule under Settings.",
+   "ms": 518,
+   "shots": [
+    {
+     "file": "own-digest.png",
+     "caption": "The sender is told that someone else has to approve"
+    }
+   ]
+  },
+  {
+   "id": "REV-06",
+   "area": "Review",
+   "title": "An approval for another version is refused",
+   "steps": "Approve with the fingerprint of an older version.",
+   "expected": "Refused with 409. Nothing is sent.",
+   "status": "Pass",
+   "observed": "digest_sha256 does not match the current draft; the content changed since it was reviewed",
+   "ms": 243,
+   "shots": [
+    {
+     "file": "record-REV-06.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "REV-07",
+   "area": "Review",
+   "title": "Approving releases to clients",
+   "steps": "As reviewer, open the digest and approve.",
+   "expected": "Each active client gets one email with the approved items. A paused client gets none.",
+   "status": "Pass",
+   "observed": "Sent to one@client.test and two@client.test. The paused client got none",
+   "ms": 1615,
+   "shots": [
+    {
+     "file": "approve.png",
+     "caption": "Approving in the app"
+    },
+    {
+     "file": "sent.png",
+     "caption": "Approved and released"
+    },
+    {
+     "file": "dashboard-done.png",
+     "caption": "The dashboard when the week is done"
+    }
+   ]
+  },
+  {
+   "id": "REV-08",
+   "area": "Review",
+   "title": "Nothing can be sent without approval",
+   "steps": "Release a draft that was not approved.",
+   "expected": "Refused with 409. No client email is written.",
+   "status": "Pass",
+   "observed": "digest is Draft; only an approved digest can be released",
+   "ms": 236,
+   "shots": [
+    {
+     "file": "record-REV-08.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "PA-01",
+   "area": "Power Automate",
+   "title": "The automation key can decide only for a known senior",
+   "steps": "Use the API key to approve as an unknown address, then as a listed senior.",
+   "expected": "The unknown one is refused; the listed one is accepted and logged.",
+   "status": "Pass",
+   "observed": "'stranger@else.test' is not an active senior reviewer in Digent. Listed senior: Sent",
+   "ms": 296,
+   "shots": [
+    {
+     "file": "record-PA-01.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "PA-02",
+   "area": "Power Automate",
+   "title": "The automation key cannot manage Digent",
+   "steps": "Use the key on users, audit, recipients and settings.",
+   "expected": "Every call is refused with 403.",
+   "status": "Pass",
+   "observed": "6 calls, all 403. Wrong key: 401",
+   "ms": 257,
+   "shots": [
+    {
+     "file": "record-PA-02.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "ASK-01",
+   "area": "Search",
+   "title": "Search by words and period",
+   "steps": "Type GST circulars this month in the header.",
+   "expected": "Matching notices, with how the question was read.",
+   "status": "Pass",
+   "observed": "4 notices found",
+   "ms": 531,
+   "shots": [
+    {
+     "file": "ask.png",
+     "caption": "A search with a period in plain words"
+    }
+   ]
+  },
+  {
+   "id": "ASK-02",
+   "area": "Search",
+   "title": "Working questions",
+   "steps": "Ask how MCA is read.",
+   "expected": "The answer comes from the notes file.",
+   "status": "Pass",
+   "observed": "How MCA and CBDT notifications are read",
+   "ms": 456,
+   "shots": [
+    {
+     "file": "ask-explain.png",
+     "caption": "A working question answered from the notes"
+    }
+   ]
+  },
+  {
+   "id": "SET-01",
+   "area": "Settings",
+   "title": "Test email",
+   "steps": "Send a test email.",
+   "expected": "The email is written to the outbox folder.",
+   "status": "Pass",
+   "observed": "One .eml file written",
+   "ms": 5337,
+   "shots": [
+    {
+     "file": "settings.png",
+     "caption": "Settings"
+    }
+   ]
+  },
+  {
+   "id": "SET-02",
+   "area": "Settings",
+   "title": "Dark theme and typeface",
+   "steps": "Switch to dark and to Roboto.",
+   "expected": "Both apply at once and stay after a reload.",
+   "status": "Pass",
+   "observed": "Dark and Roboto kept after a reload",
+   "ms": 890,
+   "shots": [
+    {
+     "file": "dark.png",
+     "caption": "Dark theme with Roboto"
+    }
+   ]
+  },
+  {
+   "id": "HELP-01",
+   "area": "Help",
+   "title": "Every help page opens with its pictures",
+   "steps": "Open all help topics.",
+   "expected": "No missing picture.",
+   "status": "Pass",
+   "observed": "9 topics, 9 pictures",
+   "ms": 2874,
+   "shots": [
+    {
+     "file": "help.png",
+     "caption": "A help page inside the app"
+    }
+   ]
+  },
+  {
+   "id": "UI-01",
+   "area": "Interface",
+   "title": "Phone width",
+   "steps": "Open the dashboard at 390 pixels.",
+   "expected": "No sideways scrolling. The menu opens from the button.",
+   "status": "Pass",
+   "observed": "No sideways scrolling",
+   "ms": 1125,
+   "shots": [
+    {
+     "file": "phone.png",
+     "caption": "The dashboard on a phone"
+    },
+    {
+     "file": "phone-menu.png",
+     "caption": "The menu on a phone"
+    }
+   ]
+  },
+  {
+   "id": "UI-02",
+   "area": "Interface",
+   "title": "No page asks another server for anything",
+   "steps": "Watch every request and console message during the whole run.",
+   "expected": "Requests go to Digent only. No script errors, no policy violations.",
+   "status": "Pass",
+   "observed": "Only Digent was contacted. No script error, no policy violation",
+   "ms": 214,
+   "shots": [
+    {
+     "file": "record-UI-02.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "AUD-01",
+   "area": "Audit log",
+   "title": "The log is complete and checked",
+   "steps": "Open the audit log.",
+   "expected": "Every step above is there with its user. The chain is unbroken.",
+   "status": "Pass",
+   "observed": "72 entries, unbroken",
+   "ms": 491,
+   "shots": [
+    {
+     "file": "audit.png",
+     "caption": "The audit log with its own check"
+    }
+   ]
+  },
+  {
+   "id": "AUD-02",
+   "area": "Audit log",
+   "title": "A change made outside Digent is found",
+   "steps": "On a copy, change one entry straight in the database file.",
+   "expected": "The database refuses the change. After its protection is removed by force, Digent names the entry that was altered.",
+   "status": "Pass",
+   "observed": "The database refused. After removing the triggers by force, entry 61 was named",
+   "ms": 1187,
+   "shots": [
+    {
+     "file": "audit-broken.png",
+     "caption": "Digent names the altered entry"
+    }
+   ]
+  },
+  {
+   "id": "SEC-01",
+   "area": "Security",
+   "title": "Nothing is readable without signing in",
+   "steps": "Call every read address without a session.",
+   "expected": "All answer 401.",
+   "status": "Pass",
+   "observed": "12 addresses, all 401",
+   "ms": 256,
+   "shots": [
+    {
+     "file": "record-SEC-01.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "SEC-02",
+   "area": "Security",
+   "title": "Requests from another site are refused",
+   "steps": "Send a change without the security token, with a wrong one and with a foreign origin.",
+   "expected": "All refused with 403.",
+   "status": "Pass",
+   "observed": "no token, wrong token, foreign origin, cross-site: 403. Own page: 200",
+   "ms": 287,
+   "shots": [
+    {
+     "file": "record-SEC-02.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "SEC-03",
+   "area": "Security",
+   "title": "Session cookie and page protection",
+   "steps": "Inspect cookie and response headers.",
+   "expected": "HttpOnly, SameSite=Strict. No inline script allowed, no framing, no caching of data.",
+   "status": "Pass",
+   "observed": "HttpOnly, SameSite=Strict; script-src 'self' without unsafe-inline; frame-ancestors 'none'; no-store on /api",
+   "ms": 272,
+   "shots": [
+    {
+     "file": "record-SEC-03.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "SEC-04",
+   "area": "Security",
+   "title": "Digent answers only to its own address",
+   "steps": "Send a request that names another host (DNS rebinding).",
+   "expected": "Refused with 421.",
+   "status": "Pass",
+   "observed": "421",
+   "ms": 237,
+   "shots": [
+    {
+     "file": "record-SEC-04.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "SEC-05",
+   "area": "Security",
+   "title": "Sources cannot reach the office network",
+   "steps": "With the default setting, add addresses such as 127.0.0.1, 169.254.169.254 and 10.0.0.1.",
+   "expected": "Refused before any connection is made.",
+   "status": "Pass",
+   "observed": "Six addresses refused. In a run: only the usual web ports are allowed (80, 443, 8080, 8443)",
+   "ms": 408,
+   "shots": [
+    {
+     "file": "record-SEC-05.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "SEC-06",
+   "area": "Security",
+   "title": "Script in a portal title does not run",
+   "steps": "A portal title contains script code.",
+   "expected": "It is shown as text in the app and in the email.",
+   "status": "Pass",
+   "observed": "window.hacked=1 Master Circular on surveillance",
+   "ms": 935,
+   "shots": [
+    {
+     "file": "script-title.png",
+     "caption": "Script in a portal title is shown as plain text"
+    }
+   ]
+  },
+  {
+   "id": "SEC-07",
+   "area": "Security",
+   "title": "Signing out ends the session on the server",
+   "steps": "Sign out, then reuse the old cookie.",
+   "expected": "401.",
+   "status": "Pass",
+   "observed": "Old cookie: 401",
+   "ms": 286,
+   "shots": [
+    {
+     "file": "record-SEC-07.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "SEC-08",
+   "area": "Security",
+   "title": "Oversized and malformed input",
+   "steps": "Send a body above the limit, broken JSON and a path with dots.",
+   "expected": "Refused with 4xx. Digent keeps running.",
+   "status": "Pass",
+   "observed": "Too large 413, broken JSON 400, dotted path 404",
+   "ms": 299,
+   "shots": [
+    {
+     "file": "record-SEC-08.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  },
+  {
+   "id": "SEC-09",
+   "area": "Security",
+   "title": "No secret on disk",
+   "steps": "Search the data folder for the passwords and the API key used in this test.",
+   "expected": "None is found.",
+   "status": "Pass",
+   "observed": "No password and no key in any file, log included",
+   "ms": 241,
+   "shots": [
+    {
+     "file": "record-SEC-09.png",
+     "caption": "Requests and answers recorded by the test"
+    }
+   ]
+  }
+ ]
+}
