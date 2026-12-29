@@ -58,11 +58,23 @@ const KEYED = (c) => ({ raw: (m, p, b) => c.raw(m, "/api" + p, b, { "X-Api-Key":
 // ----- running cases -------------------------------------------------------------
 const results = [], shotsOf = {}, only = process.env.ONLY;
 let current = null;
+// What each case asked Digent and what it answered; shown where a case has no screen of its own.
+let trace = [];
+const plainFetch = globalThis.fetch;
+globalThis.fetch = async (u, o = {}) => { const a = await plainFetch(u, o); const url = new URL(u); let body = ""; try { body = (await a.clone().text()).slice(0, 400); } catch {}
+  trace.push([o.method || "GET", url.pathname.replace(/[\w-]{30,}/g, "…"), a.status, /^\{"error"/.test(body) ? JSON.parse(body).error : ""]); return a; };
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+async function record(id, title, observed) {
+  const pg = await person({ viewport: { width: 1000, height: 200 } }), rows = trace.slice(-16);
+  await pg.setContent(`<style>body{font:15px Arial;margin:24px;color:#1a1a1a}h1{font-size:18px}td{padding:5px 14px 5px 0;border-top:1px solid #ddd;vertical-align:top}p{color:#595959}code{font:14px monospace}</style><h1>${id} ${esc(title)}</h1><p>Recorded by the test: what it asked Digent, and the answer${rows.length < trace.length ? ` (last ${rows.length} of ${trace.length})` : ""}</p><table>${rows.map((x) => `<tr><td><code>${x[0]}</code><td><code>${esc(x[1])}</code><td><b>${x[2]}</b><td>${esc(x[3])}`).join("")}</table><p>Result: ${esc(observed)}</p>`);
+  await pg.screenshot({ path: path.join(OUT, `record-${id}.png`), fullPage: true }); await pg.context().close(); (shotsOf[id] ||= []).push({ file: `record-${id}.png`, caption: "Requests and answers recorded by the test" });
+}
 const must = (cond, msg) => { if (!cond) throw new Error(msg); };
 async function test(id, fn) {
   const c = CASES.find((x) => x[0] === id); if (!c) throw new Error("no case " + id);
-  current = id; const t = Date.now(); let status = "Pass", observed = "";
+  current = id; trace = []; const t = Date.now(); let status = "Pass", observed = "";
   try { observed = (await fn()) || ""; } catch (e) { status = "Fail"; observed = e.message.split("\n")[0]; try { await page.screenshot({ path: path.join(OUT, id + "-failed.png") }); } catch {} }
+  if (status === "Pass" && !shotsOf[id]) await record(id, c[2], observed);
   results.push({ id, area: c[1], title: c[2], steps: c[3], expected: c[4], status, observed, ms: Date.now() - t, shots: shotsOf[id] || [] });
   console.log(`${status === "Pass" ? "ok  " : "FAIL"} ${id} ${c[2]}${status === "Fail" ? "\n     " + observed : ""}`);
 }
@@ -164,7 +176,7 @@ await test("RUN-01", async () => {
 await test("RUN-02", async () => {
   const c = Object.fromEntries((await A.ok("GET", "/digests/" + draft.id)).payload.coverage.map((x) => [x.source_id, x.status])); must(c.refuse === "blocked" && c.app === "js_only" && c.feed === "ok" && c.law === "ok", JSON.stringify(c)); await page.locator("table.cover").scrollIntoViewIfNeeded(); await shot("coverage", "Portal coverage with one refusal and one page that needs a browser"); return Object.entries(c).map(([k, v]) => `${k}: ${v}`).join(", ");
 });
-await test("RUN-04", async () => { const s = (await A.ok("GET", "/sources")).find((x) => x.id === "feed"); must(/may no longer be on the list/.test(s.last_error || ""), "no warning"); return s.last_error; });
+await test("RUN-04", async () => { const s = (await A.ok("GET", "/sources")).find((x) => x.id === "feed"); must(/may no longer be on the list/.test(s.last_error || ""), "no warning"); await go("#/sources", "table"); await shot("sources-warning", "The source list after the run, with the warning"); return s.last_error; });
 await test("RUN-03", async () => { const r = await A.ok("POST", "/runs", { wait: true }); must(r.new_items === 0 && r.included_items === draft.included, JSON.stringify(r)); draft = await current_(); return `New items: ${r.new_items}. Draft still ${r.included_items}`; });
 await test("DASH-01", async () => {
   const d = await A.ok("GET", "/dashboard"), sum = {}; d.weekly.forEach((w) => Object.entries(w.by_category).forEach(([k, n]) => (sum[k] = (sum[k] || 0) + n))); const first = d.weekly[0].week, want = { GST: GST.filter(([, n]) => iso(n) >= first).length, SEBI: LAW.length, "RBI / FEMA": FEED.length };
@@ -185,7 +197,7 @@ await test("CHECK-01", async () => {
   await card.locator("[data-save]").waitFor(); must((await card.locator("[data-i]").count()) === 2 && (await card.locator("[data-i]:checked").count()) === 1, "rows or ticks wrong"); await card.locator("[data-save]").scrollIntoViewIfNeeded(); await shot("check-paste", "The pasted MCA list; the circular of this period is ticked", WP);
   await card.locator("[data-save]").click(); await WP.waitForSelector("text=Hand check recorded"); const d = await W.ok("GET", "/digests/" + draft.id), it = d.payload.sections.flatMap((s) => s.items).find((i) => /Relaxation of additional fees/.test(i.title)), c = d.payload.coverage.find((x) => x.source_id === "mca-notifications"); must(it && /09\/2026/.test(it.reference || it.title) && c.status === "checked", "not in the draft"); return `"${it.title}" joined the draft. Coverage: ${c.error}`;
 });
-await test("CHECK-02", async () => { await WP.waitForTimeout(600); await WP.locator('[data-src="other-check"] [data-none]').click(); await WP.click("dialog .btn.primary"); await WP.waitForSelector("dialog", { state: "detached" }); await WP.waitForTimeout(500); const s = (await W.ok("GET", "/dashboard")).portals.filter((p) => p.due).length; must(s === 0, s + " still due"); return "Recorded. No hand check is due any more"; });
+await test("CHECK-02", async () => { await WP.waitForTimeout(600); await WP.locator('[data-src="other-check"] [data-none]').click(); await WP.click("dialog .btn.primary"); await WP.waitForSelector("dialog", { state: "detached" }); await WP.waitForTimeout(500); const s = (await W.ok("GET", "/dashboard")).portals.filter((p) => p.due).length; must(s === 0, s + " still due"); await WP.evaluate(() => scrollTo(0, 0)); await shot("checks-done", "Both hand checks are recorded", WP); return "Recorded. No hand check is due any more"; });
 await test("ROLE-01", async () => {
   const sha = (await W.ok("GET", "/digests/" + draft.id)).digest_sha256, t = [["POST", `/digests/${draft.id}/decision`, { decision: "approve", digest_sha256: sha, reviewer: "ravi@firm.test" }], ["GET", "/users"], ["GET", "/audit"], ["POST", "/settings/security", { second_person: false }], ["DELETE", "/sources/law"], ["POST", "/recipients", { role: "senior", text: "meena@firm.test" }], ["POST", "/mail/test", { to: "x@firm.test" }]];
   for (const [m, p, b] of t) { const r = await W.raw(m, "/api" + p, b); must(r.s === 403, `${m} ${p} gave ${r.s}`); } return t.length + " calls, all 403";
@@ -212,7 +224,7 @@ await test("REV-03", async () => {
   await pg.check("input[value=reject]"); await pg.fill("textarea", "Please leave out the test item."); await pg.click("form button"); await pg.waitForLoadState(); await shot("review-rejected", "After rejecting from the link", pg); await pg.context().close(); must((await R.ok("GET", "/digests/" + draft.id)).status === "Rejected", "not rejected");
   await WP.goto(D.base + "/#/digests"); await WP.waitForSelector("table"); await WP.goto(D.base + "/#/digest/" + draft.id); await WP.waitForSelector("[data-do=revise]"); await shot("rejected", "The office sees the reason", WP); await WP.click("[data-do=revise]"); await WP.waitForSelector("[data-do=submit]"); draft = await current_(); must(draft.revision === 2, "revision " + draft.revision); return "Refused without a reason (400). Rejected with one. Revision 2 opened";
 });
-await test("REV-04", async () => { const r = await fetch(linkTo["leela@firm.test"]); const t = await r.text(); must(r.status === 410 && !t.includes("<iframe"), "gave " + r.status); const p = await fetch(linkTo["leela@firm.test"] + "/preview"); must(p.status === 403, "preview gave " + p.status); const again = await fetch(linkTo["leela@firm.test"], { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ decision: "approve", digest_sha256: "0".repeat(64), note: "" }) }); must(again.status >= 400, "a second decision gave " + again.status); return `Page 410 without the digest, preview 403, second decision ${again.status}`; });
+await test("REV-04", async () => { const r = await fetch(linkTo["leela@firm.test"]); const t = await r.text(); must(r.status === 410 && !t.includes("<iframe"), "gave " + r.status); const p = await fetch(linkTo["leela@firm.test"] + "/preview"); must(p.status === 403, "preview gave " + p.status); const used = await person(); await used.goto(linkTo["leela@firm.test"]); await shot("review-used", "The same link opened again", used); await used.context().close(); const again = await fetch(linkTo["leela@firm.test"], { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ decision: "approve", digest_sha256: "0".repeat(64), note: "" }) }); must(again.status >= 400, "a second decision gave " + again.status); return `Page 410 without the digest, preview 403, second decision ${again.status}`; });
 await test("REV-05", async () => { await A.ok("POST", `/digests/${draft.id}/submit`, {}); const d = await A.ok("GET", "/digests/" + draft.id), r = await A.raw("POST", `/api/digests/${draft.id}/decision`, { decision: "approve", digest_sha256: d.digest_sha256 }); must(r.s === 403, "gave " + r.s); await go("#/digest/" + draft.id, ".notice"); await shot("own-digest", "The sender is told that someone else has to approve"); must((await A.ok("GET", "/digests/" + draft.id)).status === "PendingReview", "status changed"); return r.b.error; });
 await test("REV-06", async () => { const r = await R.raw("POST", `/api/digests/${draft.id}/decision`, { decision: "approve", digest_sha256: "0".repeat(64) }); must(r.s === 409, "gave " + r.s); must(!outbox().some((m) => /client\.test/.test(to(m))), "a client email exists"); return r.b.error; });
 await test("REV-07", async () => {

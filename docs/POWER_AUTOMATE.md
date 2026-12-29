@@ -10,6 +10,8 @@ For inbound calls, Power Automate (a cloud service) must be able to reach Digent
 - **Digent on a server or VM** with a public HTTPS address (put it behind a reverse proxy such as Caddy or IIS), plus `DIGENT_API_KEY`.
 - **Digent on an office PC**: use the outbound folder channel with the OneDrive connector, and let seniors approve by email link on the office network. No inbound access is needed.
 
+The key can start runs, prepare and release digests, and record a decision. `reviewer` in a decision must be the email of a senior in Recipients or of a user who may approve, and not the person who sent the draft for review; anything else is refused.
+
 ## Events Digent sends
 
 Each event is a JSON object with `event`, `emitted_at`, `app`, `digest_id`, `digest_sha256` and `subject`, plus:

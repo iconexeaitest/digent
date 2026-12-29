@@ -243,7 +243,7 @@ cargo test password_rules
 
 1. **Warm-up.** In `clean_title` in `src/extract.rs`, find how "(PDF, 240 KB)" is removed from titles. Write a test for a title of your own.
 2. **A stricter password.** Raise `MIN_PASSWORD` in `src/auth.rs` to 14 and run the tests. Which ones notice?
-3. **Let the compiler lead.** Add `Observer` to `enum Role`. Run `cargo check` and fix what it lists, one message at a time. An observer should read digests and nothing else. `allowed` already refuses the rest.
+3. **Let the compiler lead.** Add `Observer` to `enum Role`. Run `cargo check` and fix what it lists, one message at a time. An observer should only read. The compiler cannot check that for you: some lines in `allowed` end in `true` for everybody, and one of them lets people release a digest. Find it, fix it, and write the test.
 4. **A new answer.** Add an entry to `knowledge.toml`, delete the copy in your data folder, restart and ask for it. No Rust needed, and a good way to see data and code kept apart.
 5. **Harder.** In `src/dashboard.rs`, change `WEEKS` from 12 to 8, then follow the number to the screen through `ui/charts.js`.
 

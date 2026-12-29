@@ -18,7 +18,7 @@ const HELP = (() => {
       <li><b>Worker</b> reads portals, edits the draft, records hand checks, keeps the client list and sends for review.</li></ul>
       ${pic("users", "Users, with the second-person rule on the right.")}
       <h3>Second person</h3><p>Whoever sends a digest for review cannot approve it. If you run the office alone, an admin can switch this off; the audit log records it.</p>
-      <h3>Passwords</h3><p>At least 12 characters. Five wrong attempts lock that name for 15 minutes. If the only admin is locked out, close Digent and run <code>digent reset-password NAME</code> on the PC that holds the data.</p>` },
+      <h3>Passwords</h3><p>At least 12 characters. Five wrong attempts lock that name for 15 minutes. If the only admin is locked out, open a command window in the program's folder on the PC that holds the data and run <code>digent-server reset-password NAME</code>.</p>` },
     { id: "draft", title: "Preparing a draft", html: `
       <ol><li>Open the draft from the dashboard.</li><li>Untick items that should not go to clients. They stay on record.</li><li>Add a note at the top if you want one.</li>
       <li>Check the list of portals behind the draft. If one could not be read, look at it yourself and use Add an item.</li><li>Press Send for review.</li></ol>

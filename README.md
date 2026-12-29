@@ -14,7 +14,9 @@ It is built around one principle: **a human approves every client email.** The a
                                                               (your Apps Script)
 ```
 
-- **One file, no runtime.** A single Rust binary that serves its own web UI and keeps its data in SQLite. It runs on Windows (`digent.exe`), Linux, macOS and Docker.
+- **A dashboard first.** Where the digest stands, what waits for whom, twelve weeks of notices by regulator, and which portals were read.
+- **Three roles.** Admin, reviewer and worker, each with their own sign-in. The person who sends a draft for review cannot approve it.
+- **One program.** Rust, with its own web pages and a SQLite database. An x64 Windows app with an installer, or a Docker container.
 - **No AI slop.** Each line is either an official title with its link, a date, a reference number found in the source text (Notification No., G.S.R., RBI/…), or a note a person typed. Nothing is paraphrased.
 - **Tamper-evident approvals.** Each senior decision is bound to the SHA-256 of the exact draft they saw. If the draft is edited, the review links already sent stop working. The database itself refuses changes to content after review, refuses sending without approval, and refuses edits to the audit log.
 - **Honest coverage.** If a portal blocked the request, changed its layout or needs JavaScript, the senior's copy says so. A gap is never silently skipped.
@@ -22,39 +24,59 @@ It is built around one principle: **a human approves every client email.** The a
 - **Google Drive archive.** A short Apps Script you deploy in your own Google account files every approved digest (HTML and PDF) by year and month and logs each step in a Sheet.
 - **Ask Digent.** A search box over every item Digent has read ("GST notifications in november", "21/2026") that also answers working questions ("what is G.S.R.", "why is MCA blocked") from an editable notes file. No AI service; nothing leaves the PC.
 
-![This week](docs/images/app-home.png)
+![Dashboard, live data of 29 December 2026](docs/images/dashboard.png)
 
-| Ask: search with filters read from the question | Ask: a working answer from the notes |
+| The draft | What the reviewer sees |
 |---|---|
-| ![Ask search](docs/images/app-ask-search.png) | ![Ask learn](docs/images/app-ask-learn.png) |
+| ![Draft](docs/images/draft.png) | ![Review](docs/images/review.png) |
 
-| Digest with client preview (live data, 19 Dec 2026) | What clients receive |
+| Hand checks for MCA circulars | Ask Digent |
 |---|---|
-| ![Digest](docs/images/app-digest.png) | ![Client email](docs/images/review-email.png) |
+| ![Hand checks](docs/images/checks.png) | ![Ask](docs/images/ask.png) |
 
 ---
 
 ## Quick start: Windows
 
-1. Download `digent-windows-x64.zip` from the Releases page and unzip it, for example to `C:\Digent`.
-2. Double-click `digent.exe`. On first start it creates `digent.toml` and `sources.toml` beside itself and opens `http://localhost:8080`.
-3. In the app:
-   - **Recipients**: add at least one senior reviewer and your clients.
-   - **Sources**: press **Edit / Test** on each source to confirm it reads the portal (see [Sources](#sources)).
-   - **This week**: press **Read portals now**, open the draft, and press **Send to senior for review**.
-4. Out of the box, mail is in **file mode**: emails are written to `data\mail-outbox\*.eml`, and you can open them in Outlook to see exactly what would be sent. When you are happy, switch to real SMTP (below).
+1. Open [installers/Digent-2.0](installers/Digent-2.0), download `Digent-2.0-x64.zip` and unzip it.
+2. Run `Digent-2.0-setup-x64.exe`. It needs no administrator rights. The program is not signed, so Windows may warn; the folder's README says how to check the download.
+3. Open **Digent** from the desktop. The first page creates the admin.
+4. In **Recipients**, add clients and at least one senior. In **Users**, give the senior a reviewer account.
+5. On the **Dashboard**, press **Read portals now**, open the draft and send it for review.
 
-Keep it running: leave the window open, or start it at logon with Task Scheduler (`digent.exe serve`, "Start in" = the folder). The weekly run fires Mondays at 07:30 IST by default. If the PC was off at that time, it runs at the next start.
+Mail starts in **file mode**: emails are written to `data\mail-outbox\*.eml`, and you can open them in Outlook to see exactly what would be sent. Switch to real SMTP when you are happy (below).
+
+Settings and data are in `%LOCALAPPDATA%\Digent`. The weekly run fires on Mondays at 07:30 IST while Digent is open. If the PC was off, it runs at the next start. To run without a window, start `digent-server.exe serve` with Task Scheduler.
 
 ## Quick start: Docker
 
 ```bash
-cp .env.example .env          # set DIGENT_API_KEY and DIGENT_PUBLIC_URL
-docker login ghcr.io          # the image is private while the repository is
-docker compose up -d          # open http://localhost:8080
+cp .env.example .env
 ```
 
-`docker-compose.yml` runs `ghcr.io/iconexeaitest/digent` (built by the Release workflow for every `v*` tag; pin one with `DIGENT_VERSION=v0.3.0`). Use `docker compose build` to build it locally instead. Inside the container Digent listens on `0.0.0.0:8080` (`DIGENT_BIND`), which is why `DIGENT_API_KEY` is required. `DIGENT_PUBLIC_URL` is the address written into review links, so set it to one your seniors can open. Configuration and data live in `./digent-config`: edit `digent.toml` there for SMTP, schedule and recipients, then `docker compose restart`.
+Set `DIGENT_API_KEY` in `.env` (`openssl rand -hex 24` makes one). On Linux, also run `mkdir digent-config` and set `DIGENT_UID` and `DIGENT_GID` to the output of `id -u` and `id -g`. Then:
+
+```bash
+docker compose up -d --build
+```
+
+Open <http://localhost:8080>. The first page asks for the key once, so nobody else on the network can claim a fresh install. The container has a read-only file system, no privileges, no shell, and can be reached only from this PC until you set `DIGENT_PORT_BIND=0.0.0.0`. Settings and data are in `./digent-config`. `tests/compose.sh` checks all of this.
+
+## Users and roles
+
+| | Worker | Reviewer | Admin |
+|---|---|---|---|
+| Dashboard, digests, Ask, help | yes | yes | yes |
+| Read portals, edit a draft, hand checks, send for review | yes | no | yes |
+| Approve or reject | no | yes | yes |
+| Release an approved digest | yes | yes | yes |
+| Add sources and client addresses | yes | no | yes |
+| Senior reviewers, users, settings | no | no | yes |
+| Audit log | no | yes | yes |
+
+Nobody approves a draft they sent for review themselves. An admin who works alone can switch that rule off in Settings; the audit log records it.
+
+Forgotten admin password: `digent-server.exe reset-password NAME`, or `docker compose run --rm digent reset-password NAME`.
 
 ## Build from source
 
@@ -83,7 +105,7 @@ The review email contains the digest exactly as clients will see it, plus a tabl
 - `hold`: approval is recorded, and the office presses *Release to clients*.
 - `record_only`: the senior forwards the email personally, and the office marks it as forwarded.
 
-**Portals Digent cannot read.** MCA and parts of the Income Tax Department site refuse automated requests. They stay in the coverage table as Blocked, and the office uses **Add item by hand** on the draft to include what it finds there. Hand-entered items carry over, are claimed on approval and are searchable like any other.
+**MCA.** The MCA site refuses automated programs (HTTP 403). Digent does not disguise itself to get in. It takes MCA's notifications (Companies Act rules, G.S.R. and S.O.) from the Gazette of India, where they are legally published. General Circulars are not published in the Gazette, so **Hand checks** asks a person once a week to open the MCA page, and paste what is new. A period without that check says so on the reviewer's copy.
 
 **First run and "what counts as new".** The first time Digent reads a page, everything already listed counts as history, except items whose own date falls inside the current week. Later runs report anything not seen before. A source whose URL changes takes a fresh baseline. Items that are not approved (for example a rejected week) roll into the next draft for up to 31 days.
 
@@ -115,7 +137,7 @@ See [docs/POWER_AUTOMATE.md](docs/POWER_AUTOMATE.md) for step-by-step flows:
 
 Sources are seeded once from `sources.toml`. After that, you manage them on the **Sources** tab, where **Test** shows exactly what would be extracted, without saving anything.
 
-### What was tested live (19 Dec 2026)
+### What was tested live (29 Dec 2026)
 
 Each portal was opened and the way its page gets its data was traced. The source type follows from that.
 
@@ -125,21 +147,25 @@ Each portal was opened and the way its page gets its data was traced. The source
 | GST portal (gst.gov.in) | News page loads `/fomessage/newsupdates` (JSON) | `json` | Read: 20 advisories |
 | SEBI | Server-rendered circular listing (date, title, link) | `html` with `table#sample_1 tbody tr` | Read: 25 circulars. The RSS feed mixes in enforcement orders, so it ships disabled |
 | Income Tax e-Filing | Server-rendered Drupal list | `html` with `div.view-content .views-row` | Read: 10 items with notification numbers |
-| Income Tax Department (incometaxindia.gov.in) | Not reachable for automated requests in testing | disabled | e-Filing news carries the same CBDT notifications |
-| RBI | Official RSS | `rss` | Read |
-| MCA | Akamai answers HTTP 403 to every automated client, headless browsers included | `html`, kept enabled so it shows as Blocked | Add MCA items by hand; the Gazette of India (egazette.gov.in) is the lawful source to automate later |
+| Income Tax Department (incometaxindia.gov.in) | Not tested: the test network could not reach it | disabled | e-Filing news and the Gazette carry CBDT notifications |
+| RBI | Official RSS, two feeds | `rss` | Read: 10 and 5 items |
+| ICAI | Server-rendered list | `html` | Read: 13 announcements |
+| Gazette of India (egazette.gov.in) | Search form by ministry and date | `egazette`, one for MCA and one for CBDT | Read: 5 and 30 gazettes |
+| MCA (mca.gov.in) | Akamai answers HTTP 403 to automated programs | `manual` | Weekly hand check for General Circulars |
 
 ### Source types
 
 - `rss`: a feed. Use one wherever a portal offers it.
 - `json`: the data endpoint a portal's own page calls. Map the fields in `[sources.json]`: `items` (path to the list), `title`, `date`, `reference`, `url` and `filter`. Templates take `{field}`, `{nested.field}` or `{first|fallback}`; a filter such as `isActive!=N; tax.id=1000001` keeps only matching rows. CBIC returns its whole history on every call; Digent records it as history on the first read and reports only what appears later.
+- `egazette`: the Gazette of India, by ministry and department.
+- `manual`: a page a person checks once a week, with paste-in.
 - `html`: a listing page. Set **Item selector** for the rows; without it a heuristic keeps links that read like regulatory documents or point at PDFs.
 
 Digent identifies itself with an honest User-Agent and makes one request per source per run. It does not get around CAPTCHAs, firewalls or logins.
 
-### CBIC on Linux and Docker
+### CBIC and the Gazette on Linux and Docker
 
-CBIC's server sends its own certificate but not the Sectigo intermediate that links it to a trusted root. Windows fetches the missing certificate by itself; OpenSSL does not. Digent ships that intermediate (`certs/`, verified against the Sectigo R46 root, valid to 2036) and adds it to its HTTP client, so CBIC works everywhere with full TLS checks. For another portal with the same fault, set `[fetch] extra_ca_file` to a PEM file.
+These servers send their own certificate but not the intermediate that links it to a trusted root. Windows fetches the missing certificate by itself; OpenSSL does not. Digent ships the missing certificates (see [certs](certs/README.md)), so both work everywhere with full TLS checks. For another portal with the same fault, set `[fetch] extra_ca_file` to a PEM file.
 
 ## Ask Digent
 
@@ -159,7 +185,7 @@ Questions it cannot answer are listed on the Ask page. To add or correct an answ
 
 ## API
 
-Every endpoint is under `/api`. When `DIGENT_API_KEY` is set, send it as `X-Api-Key: <key>` or `Authorization: Bearer <key>`.
+Every endpoint is under `/api`. People sign in; Power Automate sends the key from `DIGENT_API_KEY` as `X-Api-Key: <key>` or `Authorization: Bearer <key>`. The key can start runs, prepare and release digests, and record the decision of a known reviewer. It cannot change users, sources, recipients or settings.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -182,13 +208,27 @@ digent [--config digent.toml] serve        # web app + scheduler (default)
 digent run [--submit]                      # one run, then exit (Task Scheduler / cron)
 digent init                                # write digent.toml and sources.toml
 digent check                               # validate configuration
+digent reset-password NAME                 # set a new password
+digent health                              # exit code 0 when the server answers
 ```
 
 ## Data and audit
 
 Everything lives in the `data` folder: `digent.db` (SQLite), `snapshots/` (a raw copy of each page read, named by its SHA-256, so every item can be traced to the page it came from), and `mail-outbox/` in file mode. Back up the folder to back up everything.
 
+## Security
+
+- Passwords are stored as Argon2id hashes. Five wrong ones lock the name for 15 minutes. Sessions end after 60 idle minutes or 12 hours.
+- Every change needs a token of the signed-in page; requests from other sites are refused. The pages load nothing from other servers.
+- A source address that leads to a private or local network is refused, also after a redirect.
+- Each audit entry carries the hash of the one before it. **Audit log** checks the chain and names the first entry that was changed.
+- Secrets come from environment variables only. Over the internet, put Digent behind a reverse proxy with https.
+
 ## Docs
+
+- [Build plan](docs/BUILD_PLAN_V2.html), [test cases](docs/test-report/) and [test report](docs/test-report/) for 2.0
+- [User guide](docs/guide/) (Word)
+- [docs/LEARN_RUST.md](docs/LEARN_RUST.md): learn Rust from Digent's own code
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): components, the state machine and the safeguards
 - [docs/POWER_AUTOMATE.md](docs/POWER_AUTOMATE.md): flow recipes
