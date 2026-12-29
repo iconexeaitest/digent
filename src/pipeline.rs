@@ -87,9 +87,10 @@ async fn run_inner(app: &AppRef, run_id: &str, trigger: &str, auto_submit: bool)
 
     let sem = Arc::new(Semaphore::new(PARALLEL_FETCHES));
     let mut set = tokio::task::JoinSet::new();
-    for s in srcs.iter().filter(|s| s.kind != crate::intake::KIND).cloned() {
+    for s in srcs.iter().filter(|s| s.kind != crate::intake::KIND) {
         let client = app.http.clone();
         let sem = sem.clone();
+        let s = s.clone();
         set.spawn(async move {
             let _permit = sem.acquire_owned().await.expect("semaphore open");
             fetch_source(&client, &s).await

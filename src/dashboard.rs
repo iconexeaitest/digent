@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 const WEEKS: i64 = 12;
 const RUNS: usize = 8;
 
+#[allow(clippy::type_complexity)]
 pub fn build(app: &AppRef, role: Role) -> AppResult<Value> {
     let today = app.today();
     let monday = today - Duration::days(i64::from(today.weekday().num_days_from_monday()));

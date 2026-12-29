@@ -609,6 +609,7 @@ fn same_person(c: &rusqlite::Connection, digest_id: &str, who: &str) -> anyhow::
 }
 
 /// Records a senior's decision. `token` is set when the decision comes from an emailed link.
+#[allow(clippy::too_many_arguments)] // each one is part of the record of the decision
 pub async fn decide(
     app: &AppRef,
     id: &str,

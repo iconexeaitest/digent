@@ -1,16 +1,88 @@
-name: CI
+name: Test and build
 on:
   push:
-    branches: [main]
+    branches: [main, v2]
   pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
-  test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  # A push that asks for the download needs the user guide and the test report.
+  papers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - if: github.event_name == 'push' && contains(github.event.head_commit.message, '[publish 2.0]')
+        run: bash installer/publish.sh --check
+  linux:
+    needs: papers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: docker compose --env-file .env.example config -q
+        env: { DIGENT_API_KEY: dummy-key-for-the-check }
+  windows:
+    needs: papers
+    runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
       - run: cargo test --locked
+      - run: cargo build --release --locked
+      # Every feature through a browser, with the program that is given out.
+      - shell: pwsh
+        env: { CHANNEL: msedge }
+        run: |
+          $t = "$env:RUNNER_TEMP\tools"; New-Item -ItemType Directory $t | Out-Null
+          npm install --prefix $t --no-audit --no-fund playwright-core | Select-Object -Last 2
+          $env:NODE_PATH = "$t\node_modules"
+          node tests/e2e/run.mjs target\release\digent.exe "$env:RUNNER_TEMP\pictures\features"
+          exit $LASTEXITCODE
+      - shell: pwsh
+        run: |
+          $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Select-Object -Last 3 }
+          $version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory package | Out-Null
+          $setup = "$PWD\package\Digent-$($version -replace '\.\d+$')-setup-x64.exe"
+          & $nsis /V2 "/DVER=$version" "/DEXE=$PWD\target\release\digent-desktop.exe" "/DCLI=$PWD\target\release\digent.exe" "/DOUT=$setup" installer\digent.nsi
+          if ($LASTEXITCODE) { exit 1 }
+          installer\check.ps1 -Setup $setup -Pictures "$env:RUNNER_TEMP\pictures"
+          Get-FileHash $setup | Format-List
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Windows-pictures
+          path: ${{ runner.temp }}\pictures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Digent-Windows
+          path: package
+          if-no-files-found: error
+  # Puts the tested installer into installers/Digent-2.0/ when the last commit of the push asks for it.
+  publish:
+    needs: [linux, windows]
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main' && contains(github.event.head_commit.message, '[publish 2.0]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/download-artifact@v4
+        with:
+          name: Digent-Windows
+          path: ${{ runner.temp }}/package
+      - run: bash installer/publish.sh "$RUNNER_TEMP/package" "$GITHUB_REF_NAME" "$GITHUB_SHA"

@@ -370,7 +370,7 @@ pub fn render_text(p: &Payload, audience: Audience, links: Option<&ReviewLinks>)
         if let Some(l) = links {
             t.push_str(&format!("Approve: {}\nReject:  {}\nLinks expire {}.\n", l.approve_url, l.reject_url, l.expires));
         }
-        t.push_str("\n");
+        t.push('\n');
     }
     t.push_str(&format!("{}\n{}\n{} to {}\n\n", p.firm_name, p.title, fmt_date(&p.period_start), fmt_date(&p.period_end)));
     if !p.editor_note.is_empty() {

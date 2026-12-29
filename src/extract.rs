@@ -393,8 +393,8 @@ pub fn apply_filters(items: Vec<ExtractedItem>, include: &str, exclude: &str) ->
     let exc = if exclude.trim().is_empty() { None } else { Some(Regex::new(&format!("(?i){exclude}"))?) };
     Ok(items
         .into_iter()
-        .filter(|i| inc.as_ref().map_or(true, |r| r.is_match(&i.title)))
-        .filter(|i| exc.as_ref().map_or(true, |r| !r.is_match(&i.title)))
+        .filter(|i| inc.as_ref().is_none_or(|r| r.is_match(&i.title)))
+        .filter(|i| exc.as_ref().is_none_or(|r| !r.is_match(&i.title)))
         .collect())
 }
 

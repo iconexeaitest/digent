@@ -264,7 +264,7 @@ pub fn guess_category(u: &Url) -> &'static str {
 pub fn guess_id(u: &Url) -> String {
     let host = u.host_str().unwrap_or("portal").trim_start_matches("www.");
     let main = host.split('.').next().unwrap_or("portal");
-    let last = u.path_segments().and_then(|s| s.filter(|p| !p.is_empty()).last()).unwrap_or("");
+    let last = u.path_segments().and_then(|mut s| s.rfind(|p| !p.is_empty())).unwrap_or("");
     let last = last.split('.').next().unwrap_or("");
     let raw = if last.is_empty() { main.to_string() } else { format!("{main}-{last}") };
     let mut id: String = raw.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
