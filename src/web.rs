@@ -5,18 +5,23 @@ use crate::app::{AppError, AppRef};
 use crate::compiler::{esc, render_html, render_text, Audience};
 use crate::hitl::{self, Decision};
 use crate::sources::SourceInput;
-use crate::{fetch, mailer, pipeline, recipients, scheduler, sources};
-use axum::extract::{Path, Query, Request, State};
+use crate::auth::{self, Identity, Role};
+use crate::{fetch, intake, mailer, pipeline, recipients, scheduler, sources};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Form, Json, Router};
+use axum::{Extension, Form, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 const APP_JS: &str = include_str!("../ui/app.js");
+const BOOT_JS: &str = include_str!("../ui/boot.js");
+const CHARTS_JS: &str = include_str!("../ui/charts.js");
+const HELP_JS: &str = include_str!("../ui/help.js");
+const FAVICON: &str = include_str!("../ui/favicon.svg");
 const APP_CSS: &str = include_str!("../ui/app.css");
 const FONT_OPEN_SANS: &[u8] = include_bytes!("../ui/fonts/open-sans-latin-wght-normal.woff2");
 const FONT_MONTSERRAT: &[u8] = include_bytes!("../ui/fonts/montserrat-latin-wght-normal.woff2");
@@ -33,9 +38,13 @@ impl IntoResponse for AppError {
             AppError::Conflict(m) => (StatusCode::CONFLICT, m.clone()),
             AppError::Forbidden(m) => (StatusCode::FORBIDDEN, m.clone()),
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m.clone()),
+            AppError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m.clone()),
+            AppError::TooMany(m) => (StatusCode::TOO_MANY_REQUESTS, m.clone()),
             AppError::Internal(e) => {
-                tracing::error!("internal error: {e:#}");
-                (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
+                // The page gets a reference; the detail stays in the log.
+                let id = &uuid::Uuid::new_v4().to_string()[..8];
+                tracing::error!("internal error {id}: {e:#}");
+                (StatusCode::INTERNAL_SERVER_ERROR, format!("Something went wrong in Digent. Look for {id} in its log."))
             }
         };
         (code, Json(json!({ "error": msg }))).into_response()
@@ -48,17 +57,17 @@ fn ise(e: anyhow::Error) -> AppError {
     hitl::lift(e)
 }
 
-fn actor(h: &HeaderMap) -> String {
-    h.get("x-actor")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().chars().take(80).collect::<String>())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "operator".into())
-}
-
 pub fn router(app: AppRef) -> Router {
     let api = Router::new()
         .route("/status", get(status))
+        .route("/dashboard", get(dashboard))
+        .route("/users", get(list_users).post(add_user))
+        .route("/users/{id}", post(edit_user))
+        .route("/users/{id}/password", post(admin_set_password))
+        .route("/settings/security", post(security_settings))
+        .route("/intake/parse", post(intake_parse))
+        .route("/intake/check", post(intake_check))
+        .route("/audit/verify", get(audit_verify))
         .route("/runs", get(list_runs).post(start_run))
         .route("/sources", get(list_sources).post(save_source))
         .route("/sources/test", post(test_source))
@@ -87,58 +96,341 @@ pub fn router(app: AppRef) -> Router {
         .route("/recipients/{id}", post(update_recipient).delete(delete_recipient))
         .route("/mail/test", post(test_mail))
         .route("/audit", get(audit_log))
-        .layer(middleware::from_fn_with_state(app.clone(), require_key));
+        .layer(DefaultBodyLimit::max(6 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(app.clone(), authorise));
 
+    // Signing in happens before there is an identity.
+    let sign_in = Router::new()
+        .route("/state", get(auth_state))
+        .route("/setup", post(auth_setup))
+        .route("/login", post(auth_login))
+        .route("/logout", post(auth_logout))
+        .route("/password", post(auth_password))
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(middleware::from_fn_with_state(app.clone(), same_origin));
+
+    let js = |t: &'static str| get(move || async move { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], t) });
     Router::new()
         .route("/", get(|| async { Html(INDEX_HTML) }))
-        .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
+        .route("/app.js", js(APP_JS))
+        .route("/boot.js", js(BOOT_JS))
+        .route("/charts.js", js(CHARTS_JS))
+        .route("/help.js", js(HELP_JS))
+        .route("/favicon.svg", get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], FAVICON) }))
+        .route("/help/{name}", get(help_image))
         .route("/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS) }))
         .route("/fonts/open-sans.woff2", get(|| async { font(FONT_OPEN_SANS) }))
         .route("/fonts/montserrat.woff2", get(|| async { font(FONT_MONTSERRAT) }))
         .route("/fonts/roboto.woff2", get(|| async { font(FONT_ROBOTO) }))
-        .route("/healthz", get(|| async { Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION")})) }))
+        .route("/healthz", get(|| async { Json(json!({"ok": true, "app": "digent", "version": env!("CARGO_PKG_VERSION")})) }))
         .route("/review/{token}", get(review_page).post(review_submit))
+        .route("/review/{token}/preview", get(review_preview))
+        .nest("/api/auth", sign_in)
         .nest("/api", api)
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(app.clone(), security_headers))
+        .layer(middleware::from_fn_with_state(app.clone(), check_host))
         .with_state(app)
 }
 
-async fn security_headers(req: Request, next: Next) -> Response {
+/// Scripts, styles and fonts come from Digent itself; nothing inline runs.
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; \
+    connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+/// The email preview needs the inline styles that mail clients use, and nothing else.
+const CSP_PREVIEW: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; \
+    sandbox allow-popups allow-popups-to-escape-sandbox";
+
+async fn security_headers(State(app): State<AppRef>, req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
     let mut res = next.run(req).await;
+    let https = app.cfg.public_url().starts_with("https://");
     let h = res.headers_mut();
-    h.insert("x-content-type-options", "nosniff".parse().expect("hdr"));
-    h.insert("referrer-policy", "no-referrer".parse().expect("hdr"));
-    h.insert("x-frame-options", "SAMEORIGIN".parse().expect("hdr"));
+    let preview = path.ends_with("/preview");
+    let mut set = |k: &'static str, v: &'static str| {
+        h.insert(k, header::HeaderValue::from_static(v));
+    };
+    set("x-content-type-options", "nosniff");
+    set("referrer-policy", "no-referrer");
+    set("x-frame-options", if preview { "SAMEORIGIN" } else { "DENY" });
+    set("content-security-policy", if preview { CSP_PREVIEW } else { CSP });
+    set("cross-origin-opener-policy", "same-origin");
+    set("cross-origin-resource-policy", "same-origin");
+    set("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+    if path.starts_with("/api") || path.starts_with("/review") {
+        set("cache-control", "no-store");
+    } else if !path.starts_with("/fonts") {
+        set("cache-control", "no-cache");
+    }
+    if https {
+        set("strict-transport-security", "max-age=31536000");
+    }
     res
 }
 
-/// When an API key is configured, every /api call must present it.
-async fn require_key(State(app): State<AppRef>, req: Request, next: Next) -> Response {
-    if let Some(key) = app.cfg.api_key() {
-        let given = req
-            .headers()
-            .get("x-api-key")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string)
-            .or_else(|| {
-                req.headers()
-                    .get(header::AUTHORIZATION)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.strip_prefix("Bearer "))
-                    .map(str::to_string)
-            })
-            .unwrap_or_default();
-        let ok = given.len() == key.len() && given.bytes().zip(key.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
-        if !ok {
-            return (StatusCode::UNAUTHORIZED, Json(json!({"error": "API key required", "auth": "required"}))).into_response();
+fn host_only(h: &str) -> String {
+    let h = h.trim().to_lowercase();
+    match h.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or("").to_string(),
+        None => h.split(':').next().unwrap_or("").to_string(),
+    }
+}
+
+/// When Digent listens only on this PC, a request must name this PC. Stops a web
+/// page elsewhere from reaching it by pointing its own domain at 127.0.0.1.
+async fn check_host(State(app): State<AppRef>, req: Request, next: Next) -> Response {
+    if crate::is_loopback(&app.cfg.server.bind) {
+        let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).map(host_only).unwrap_or_default();
+        let public = url::Url::parse(&app.cfg.public_url()).ok().and_then(|u| u.host_str().map(host_only)).unwrap_or_default();
+        if !["localhost", "127.0.0.1", "::1"].contains(&host.as_str()) && (public.is_empty() || host != public) {
+            return (StatusCode::MISDIRECTED_REQUEST, "Digent answers only to its own address.").into_response();
         }
     }
     next.run(req).await
 }
 
+fn cookie(h: &HeaderMap) -> Option<String> {
+    h.get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == auth::COOKIE)
+        .map(|(_, v)| v.to_string())
+}
+
+fn same_bytes(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// A browser names the page a request came from. If it names another site, refuse.
+fn foreign_origin(h: &HeaderMap) -> bool {
+    if h.get("sec-fetch-site").and_then(|v| v.to_str().ok()).is_some_and(|v| v == "cross-site") {
+        return true;
+    }
+    let Some(origin) = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else { return false };
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
+    match url::Url::parse(origin) {
+        Ok(u) => {
+            let o = match u.port() {
+                Some(p) => format!("{}:{p}", u.host_str().unwrap_or("")),
+                None => u.host_str().unwrap_or("").to_string(),
+            };
+            o.to_lowercase() != host
+        }
+        Err(_) => true,
+    }
+}
+
+async fn same_origin(State(_): State<AppRef>, req: Request, next: Next) -> Response {
+    if req.method() != axum::http::Method::GET && foreign_origin(req.headers()) {
+        return AppError::Forbidden("this request came from another site".into()).into_response();
+    }
+    next.run(req).await
+}
+
+/// Every /api call: a signed-in person (cookie) or the automation key, checked
+/// against the access table in auth.rs.
+async fn authorise(State(app): State<AppRef>, mut req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let get = req.method() == axum::http::Method::GET;
+    let given_key = h
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")));
+
+    let who = if let Some(given) = given_key {
+        match app.cfg.api_key() {
+            Some(key) if same_bytes(given, &key) => {
+                Identity { username: "api".into(), name: "Automation key".into(), role: Role::Automation, user_id: None, must_change_password: false }
+            }
+            _ => return AppError::Unauthorized("that API key is not right".into()).into_response(),
+        }
+    } else {
+        let Some(token) = cookie(h) else {
+            return AppError::Unauthorized("sign in first".into()).into_response();
+        };
+        let background = h.contains_key("x-background");
+        let who = match auth::resolve(&app, &token, !background) {
+            Ok(Some(w)) => w,
+            Ok(None) => return AppError::Unauthorized("your session has ended; sign in again".into()).into_response(),
+            Err(e) => return e.into_response(),
+        };
+        if !get {
+            let sent = h.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+            if foreign_origin(h) || !same_bytes(sent, &auth::csrf_for(&token)) {
+                return AppError::Forbidden("the security token is missing or wrong; reload the page".into()).into_response();
+            }
+        }
+        if who.must_change_password {
+            return AppError::Forbidden("set your own password first".into()).into_response();
+        }
+        who
+    };
+    let path = req.uri().path().trim_start_matches("/api").to_string();
+    if !auth::allowed(who.role, req.method(), &path) {
+        let msg = format!("your role ({}) does not allow this", who.role.as_str());
+        if !get {
+            let _ = app.db.with(|c| crate::db::audit(c, &who.username, "access.refused", None, &format!("{} {path}", req.method())));
+        }
+        return AppError::Forbidden(msg).into_response();
+    }
+    req.extensions_mut().insert(who);
+    next.run(req).await
+}
+
+// ----- signing in --------------------------------------------------------------
+
+fn session_cookie(app: &AppRef, token: &str, max_age: i64) -> String {
+    let secure = if app.cfg.public_url().starts_with("https://") { "; Secure" } else { "" };
+    format!("{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}", auth::COOKIE)
+}
+
+fn signed_in(app: &AppRef, token: &str) -> Response {
+    ([(header::SET_COOKIE, session_cookie(app, token, app.cfg.security.session_hours * 3600))], Json(json!({"ok": true}))).into_response()
+}
+
+async fn auth_state(State(app): State<AppRef>, headers: HeaderMap) -> R<Json<Value>> {
+    let network = !crate::is_loopback(&app.cfg.server.bind);
+    if auth::setup_required(&app.db).map_err(ise)? {
+        return Ok(Json(json!({"setup_required": true, "setup_needs_key": network, "version": env!("CARGO_PKG_VERSION")})));
+    }
+    let token = cookie(&headers);
+    let who = match &token {
+        Some(t) => auth::resolve(&app, t, false)?,
+        None => None,
+    };
+    Ok(Json(json!({
+        "setup_required": false,
+        "version": env!("CARGO_PKG_VERSION"),
+        "firm": app.cfg.digest.firm_name,
+        "user": who.as_ref().map(|w| json!({"username": w.username, "name": w.name, "role": w.role, "must_change_password": w.must_change_password})),
+        "csrf": who.as_ref().and(token.as_deref()).map(auth::csrf_for),
+    })))
+}
+
+#[derive(Deserialize)]
+struct SetupReq {
+    #[serde(flatten)]
+    user: auth::NewUser,
+    #[serde(default)]
+    key: String,
+}
+
+/// First start: makes the admin. On a network address the caller must also know
+/// the API key, so a stranger cannot claim a fresh install.
+async fn auth_setup(State(app): State<AppRef>, Json(b): Json<SetupReq>) -> R<Response> {
+    if !crate::is_loopback(&app.cfg.server.bind) && !app.cfg.api_key().is_some_and(|k| same_bytes(&k, b.key.trim())) {
+        return Err(AppError::Forbidden("enter the DIGENT_API_KEY of this server to create the first admin".into()));
+    }
+    let (name, pw) = (b.user.username.clone(), b.user.password.clone());
+    auth::create_user(&app, b.user, "setup", true).await?;
+    let t = auth::login(&app, &name, pw).await?;
+    Ok(signed_in(&app, &t))
+}
+
+#[derive(Deserialize)]
+struct LoginReq {
+    username: String,
+    password: String,
+}
+
+async fn auth_login(State(app): State<AppRef>, Json(b): Json<LoginReq>) -> R<Response> {
+    let t = auth::login(&app, &b.username, b.password).await?;
+    Ok(signed_in(&app, &t))
+}
+
+async fn auth_logout(State(app): State<AppRef>, headers: HeaderMap) -> R<Response> {
+    if let Some(t) = cookie(&headers) {
+        auth::logout(&app, &t)?;
+    }
+    Ok(([(header::SET_COOKIE, session_cookie(&app, "", 0))], Json(json!({"ok": true}))).into_response())
+}
+
+#[derive(Deserialize)]
+struct PasswordReq {
+    current: String,
+    new: String,
+}
+
+async fn auth_password(State(app): State<AppRef>, headers: HeaderMap, Json(b): Json<PasswordReq>) -> R<Response> {
+    let token = cookie(&headers).ok_or_else(|| AppError::Unauthorized("sign in first".into()))?;
+    let who = auth::resolve(&app, &token, true)?.ok_or_else(|| AppError::Unauthorized("your session has ended; sign in again".into()))?;
+    let sent = headers.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !same_bytes(sent, &auth::csrf_for(&token)) {
+        return Err(AppError::Forbidden("the security token is missing or wrong; reload the page".into()));
+    }
+    let t = auth::change_own_password(&app, &who, b.current, b.new).await?;
+    Ok(signed_in(&app, &t))
+}
+
+// ----- users and settings (admin) -----------------------------------------------
+
+async fn list_users(State(app): State<AppRef>) -> R<Json<Value>> {
+    Ok(Json(json!(auth::list_users(&app.db).map_err(ise)?)))
+}
+
+async fn add_user(State(app): State<AppRef>, Extension(who): Extension<Identity>, Json(b): Json<auth::NewUser>) -> R<Json<Value>> {
+    Ok(Json(json!(auth::create_user(&app, b, &who.username, false).await?)))
+}
+
+async fn edit_user(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<i64>, Json(b): Json<auth::EditUser>) -> R<Json<Value>> {
+    Ok(Json(json!(auth::edit_user(&app, id, &b, &who.username)?)))
+}
+
+#[derive(Deserialize)]
+struct AdminPassword {
+    password: String,
+}
+
+async fn admin_set_password(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<i64>, Json(b): Json<AdminPassword>) -> R<Json<Value>> {
+    auth::set_password(&app, id, b.password, true, &who.username).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct SecuritySettings {
+    second_person: bool,
+}
+
+async fn security_settings(State(app): State<AppRef>, Extension(who): Extension<Identity>, Json(b): Json<SecuritySettings>) -> R<Json<Value>> {
+    let v = if b.second_person { "on" } else { "off" };
+    app.db
+        .tx(|c| {
+            crate::db::meta_set(c, "second_person", v)?;
+            crate::db::audit(c, &who.username, "settings.second_person", None, v)
+        })
+        .map_err(ise)?;
+    Ok(Json(json!({"second_person": b.second_person})))
+}
+
+// ----- hand checks ----------------------------------------------------------------
+
+async fn intake_parse(State(app): State<AppRef>, Json(b): Json<intake::ParseReq>) -> R<Json<Value>> {
+    Ok(Json(json!({"rows": intake::parse(&app, &b)?})))
+}
+
+async fn intake_check(State(app): State<AppRef>, Extension(who): Extension<Identity>, Json(b): Json<intake::CheckReq>) -> R<Json<Value>> {
+    Ok(Json(json!(intake::check(&app, &b, &who.username)?)))
+}
+
+async fn dashboard(State(app): State<AppRef>, Extension(who): Extension<Identity>) -> R<Json<Value>> {
+    Ok(Json(crate::dashboard::build(&app, who.role)?))
+}
+
+async fn audit_verify(State(app): State<AppRef>) -> R<Json<Value>> {
+    Ok(Json(json!(app.db.with(crate::db::verify_audit).map_err(ise)?)))
+}
+
+/// Screenshots for the help pages, built into the program.
+async fn help_image(Path(name): Path<String>) -> Response {
+    match crate::help_images::get(&name) {
+        Some(b) => ([(header::CONTENT_TYPE, "image/webp")], b).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 // ----- status & runs --------------------------------------------------------
 
-async fn status(State(app): State<AppRef>) -> R<Json<Value>> {
+async fn status(State(app): State<AppRef>, Extension(who): Extension<Identity>) -> R<Json<Value>> {
     let (last_run, counts): (Option<Value>, Value) = app
         .db
         .with(|c| {
@@ -172,6 +464,15 @@ async fn status(State(app): State<AppRef>) -> R<Json<Value>> {
         .map(|d| json!({"id": d.id, "status": d.status, "subject": d.subject, "included": d.included, "total": d.total,
                         "created_at": d.created_at, "decided_by": d.decided_by, "sent_at": d.sent_at}));
     let cfg = &app.cfg;
+    let second_person = app.db.with(|c| Ok(hitl::second_person_required(c))).map_err(ise)?;
+    // Mail, folder and integration details are for the admin.
+    if who.role != Role::Admin {
+        return Ok(Json(json!({
+            "version": env!("CARGO_PKG_VERSION"), "running": app.run_lock.try_lock().is_err(), "last_run": last_run,
+            "current_digest": current, "counts": counts,
+            "next_run": scheduler::next_run(&app).map(|d| d.with_timezone(&app.tz).format("%a %d %b %Y, %H:%M %Z").to_string()),
+        })));
+    }
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "running": app.run_lock.try_lock().is_err(),
@@ -193,6 +494,12 @@ async fn status(State(app): State<AppRef>) -> R<Json<Value>> {
             "drive_url_set": cfg.apps_script_url().is_some(),
             "drive_secret_set": cfg.apps_script_secret().is_some(),
             "extra_ca_file": cfg.fetch.extra_ca_file,
+            "allow_private_hosts": cfg.fetch.allow_private_hosts,
+            "second_person": second_person,
+            "session_idle_minutes": cfg.security.session_idle_minutes,
+            "session_hours": cfg.security.session_hours,
+            "bind": cfg.server.bind,
+            "https": cfg.public_url().starts_with("https://"),
             "review_link_valid_hours": cfg.digest.review_link_valid_hours,
             "lookback_days": cfg.digest.lookback_days,
             "data_dir": app.data_dir.display().to_string(),
@@ -232,11 +539,11 @@ struct RunReq {
 
 /// Starts a fetch-and-compile run. `wait: true` blocks until it finishes
 /// (handy for Power Automate); otherwise it returns at once.
-async fn start_run(State(app): State<AppRef>, headers: HeaderMap, body: Option<Json<RunReq>>) -> R<Response> {
+async fn start_run(State(app): State<AppRef>, Extension(who): Extension<Identity>, body: Option<Json<RunReq>>) -> R<Response> {
     let req = body.map(|b| b.0).unwrap_or(RunReq { submit: false, wait: false });
-    let who = format!("manual:{}", actor(&headers));
+    let trigger = format!("manual:{}", who.username);
     if req.wait {
-        let s = pipeline::run(&app, &who, req.submit).await?;
+        let s = pipeline::run(&app, &trigger, req.submit).await?;
         return Ok(Json(json!(s)).into_response());
     }
     if app.run_lock.try_lock().is_err() {
@@ -244,7 +551,7 @@ async fn start_run(State(app): State<AppRef>, headers: HeaderMap, body: Option<J
     }
     let app2 = app.clone();
     tokio::spawn(async move {
-        if let Err(e) = pipeline::run(&app2, &who, req.submit).await {
+        if let Err(e) = pipeline::run(&app2, &trigger, req.submit).await {
             tracing::error!("run failed: {e}");
         }
     });
@@ -257,14 +564,14 @@ async fn list_sources(State(app): State<AppRef>) -> R<Json<Value>> {
     Ok(Json(json!(sources::list(&app.db).map_err(ise)?)))
 }
 
-async fn save_source(State(app): State<AppRef>, headers: HeaderMap, Json(s): Json<SourceInput>) -> R<Json<Value>> {
+async fn save_source(State(app): State<AppRef>, Extension(who): Extension<Identity>, Json(s): Json<SourceInput>) -> R<Json<Value>> {
     s.validate().map_err(|e| AppError::BadRequest(format!("{e:#}")))?;
-    sources::upsert(&app.db, &s, &actor(&headers)).map_err(ise)?;
+    sources::upsert(&app.db, &s, &who.username).map_err(ise)?;
     Ok(Json(json!(sources::get(&app.db, &s.id).map_err(ise)?)))
 }
 
-async fn delete_source(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
-    sources::delete(&app.db, &id, &actor(&headers)).map_err(|e| AppError::NotFound(format!("{e:#}")))?;
+async fn delete_source(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<String>) -> R<Json<Value>> {
+    sources::delete(&app.db, &id, &who.username).map_err(|e| AppError::NotFound(format!("{e:#}")))?;
     Ok(Json(json!({"deleted": id})))
 }
 
@@ -331,7 +638,7 @@ async fn detect_source(State(app): State<AppRef>, Json(b): Json<DetectReq>) -> R
         }
     }
     let advice = if blocked {
-        Some("The portal refused automated requests. Digent does not get around that. Keep checking it by hand and use Add item by hand on the draft.".to_string())
+        Some("The portal refused automated requests. Digent does not get around that. Use Add a hand check instead: Digent reminds you each week, and reads the list you copy from your browser.".to_string())
     } else if out.http_status.is_none() || !out.http_status.is_some_and(|c| (200..300).contains(&c)) {
         Some(format!("Could not load the page: {}", out.error.clone().unwrap_or_default()))
     } else if analysis.suggestions.is_empty() {
@@ -375,8 +682,8 @@ struct ImportReq {
     text: String,
 }
 
-async fn import_sources(State(app): State<AppRef>, headers: HeaderMap, Json(b): Json<ImportReq>) -> R<Json<Value>> {
-    let names = sources::import_toml(&app.db, &b.text, &actor(&headers)).map_err(|e| AppError::BadRequest(format!("{e:#}")))?;
+async fn import_sources(State(app): State<AppRef>, Extension(who): Extension<Identity>, Json(b): Json<ImportReq>) -> R<Json<Value>> {
+    let names = sources::import_toml(&app.db, &b.text, &who.username).map_err(|e| AppError::BadRequest(format!("{e:#}")))?;
     Ok(Json(json!({"imported": names})))
 }
 
@@ -394,8 +701,8 @@ async fn list_digests(State(app): State<AppRef>) -> R<Json<Value>> {
     Ok(Json(json!(list)))
 }
 
-async fn compile_now(State(app): State<AppRef>, headers: HeaderMap) -> R<Json<Value>> {
-    let id = pipeline::compile(&app, None, &actor(&headers))?;
+async fn compile_now(State(app): State<AppRef>, Extension(who): Extension<Identity>) -> R<Json<Value>> {
+    let id = pipeline::compile(&app, None, &who.username)?;
     Ok(Json(json!(hitl::get(&app, &id)?)))
 }
 
@@ -438,7 +745,18 @@ async fn preview_digest(State(app): State<AppRef>, Path(id): Path<String>, Query
     if q.format.as_deref() == Some("text") {
         return Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], render_text(&d.payload, aud, None)).into_response());
     }
-    Ok(Html(render_html(&d.payload, aud, None)).into_response())
+    Ok(Html(new_tab(&render_html(&d.payload, aud, None))).into_response())
+}
+
+/// Links in a preview open in a new tab, not inside the frame.
+fn new_tab(html: &str) -> String {
+    html.replace("<a href=", "<a target=\"_blank\" rel=\"noopener noreferrer\" href=")
+}
+
+async fn review_preview(State(app): State<AppRef>, Path(token): Path<String>) -> R<Response> {
+    let info = hitl::inspect_token(&app, &token)?;
+    let d = hitl::get(&app, &info.digest_id)?;
+    Ok(Html(new_tab(&render_html(&d.payload, Audience::Review, None))).into_response())
 }
 
 #[derive(Deserialize)]
@@ -446,8 +764,8 @@ struct ToggleReq {
     included: bool,
 }
 
-async fn toggle_item(State(app): State<AppRef>, headers: HeaderMap, Path((id, item_id)): Path<(String, i64)>, Json(b): Json<ToggleReq>) -> R<Json<Value>> {
-    Ok(Json(json!(hitl::set_item_included(&app, &id, item_id, b.included, &actor(&headers))?)))
+async fn toggle_item(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path((id, item_id)): Path<(String, i64)>, Json(b): Json<ToggleReq>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::set_item_included(&app, &id, item_id, b.included, &who.username)?)))
 }
 
 #[derive(Deserialize)]
@@ -455,8 +773,8 @@ struct AskReq {
     q: String,
 }
 
-async fn ask(State(app): State<AppRef>, headers: HeaderMap, Json(b): Json<AskReq>) -> R<Json<Value>> {
-    Ok(Json(json!(crate::bot::ask(&app, &b.q, &actor(&headers))?)))
+async fn ask(State(app): State<AppRef>, Extension(who): Extension<Identity>, Json(b): Json<AskReq>) -> R<Json<Value>> {
+    Ok(Json(json!(crate::bot::ask(&app, &b.q, &who.username)?)))
 }
 
 async fn ask_unanswered(State(app): State<AppRef>) -> R<Json<Value>> {
@@ -467,8 +785,8 @@ async fn ask_knowledge(State(app): State<AppRef>) -> R<Json<Value>> {
     Ok(Json(json!(crate::bot::knowledge(&app))))
 }
 
-async fn add_item(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>, Json(b): Json<hitl::ManualItem>) -> R<Json<Value>> {
-    Ok(Json(json!(hitl::add_manual_item(&app, &id, &b, &actor(&headers))?)))
+async fn add_item(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<String>, Json(b): Json<hitl::ManualItem>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::add_manual_item(&app, &id, &b, &who.username)?)))
 }
 
 #[derive(Deserialize)]
@@ -476,47 +794,59 @@ struct NoteReq {
     note: String,
 }
 
-async fn set_note(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>, Json(b): Json<NoteReq>) -> R<Json<Value>> {
-    Ok(Json(json!(hitl::set_note(&app, &id, &b.note, &actor(&headers))?)))
+async fn set_note(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<String>, Json(b): Json<NoteReq>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::set_note(&app, &id, &b.note, &who.username)?)))
 }
 
-async fn submit(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
-    Ok(Json(json!(hitl::submit(&app, &id, &actor(&headers)).await?)))
+async fn submit(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<String>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::submit(&app, &id, &who.username).await?)))
 }
 
-async fn recall(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
-    Ok(Json(json!(hitl::recall(&app, &id, &actor(&headers))?)))
+async fn recall(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<String>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::recall(&app, &id, &who.username)?)))
 }
 
-async fn resend_review(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
-    Ok(Json(json!(hitl::send_review_requests(&app, &id, &actor(&headers)).await?)))
+async fn resend_review(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<String>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::send_review_requests(&app, &id, &who.username).await?)))
 }
 
 #[derive(Deserialize)]
 struct DecisionReq {
     decision: String,
     digest_sha256: String,
+    #[serde(default)]
     reviewer: String,
     #[serde(default)]
     note: String,
 }
 
-/// In-app or Power Automate decision. The caller must echo the hash it reviewed.
-async fn decide(State(app): State<AppRef>, Path(id): Path<String>, Json(b): Json<DecisionReq>) -> R<Json<Value>> {
+/// Decision made in the app by the signed-in reviewer, or by Power Automate with
+/// the API key. The caller must echo the hash it reviewed. A signed-in person
+/// always decides as themselves; the key must name a known reviewer.
+async fn decide(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<String>, Json(b): Json<DecisionReq>) -> R<Json<Value>> {
     let dec = Decision::parse(&b.decision).ok_or_else(|| AppError::BadRequest("decision must be 'approve' or 'reject'".into()))?;
-    Ok(Json(json!(hitl::decide(&app, &id, &b.digest_sha256, dec, &b.reviewer, &b.note, "api", None).await?)))
+    let (key, label, via) = if who.role == Role::Automation {
+        let r = b.reviewer.trim().to_lowercase();
+        if !auth::is_known_reviewer(&app, &r)? {
+            return Err(AppError::Forbidden(format!("'{r}' is not an active senior reviewer in Digent")));
+        }
+        (r.clone(), r, "api key")
+    } else {
+        (who.username.clone(), format!("{} ({})", who.name, who.username), "signed in")
+    };
+    Ok(Json(json!(hitl::decide(&app, &id, &b.digest_sha256, dec, &key, &label, &b.note, via, None).await?)))
 }
 
-async fn release(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
-    Ok(Json(json!(hitl::release(&app, &id, &actor(&headers)).await?)))
+async fn release(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<String>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::release(&app, &id, &who.username).await?)))
 }
 
-async fn mark_forwarded(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
-    Ok(Json(json!(hitl::mark_forwarded(&app, &id, &actor(&headers))?)))
+async fn mark_forwarded(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<String>) -> R<Json<Value>> {
+    Ok(Json(json!(hitl::mark_forwarded(&app, &id, &who.username)?)))
 }
 
-async fn revise(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
-    let new_id = hitl::revise(&app, &id, &actor(&headers))?;
+async fn revise(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<String>) -> R<Json<Value>> {
+    let new_id = hitl::revise(&app, &id, &who.username)?;
     Ok(Json(json!(hitl::get(&app, &new_id)?)))
 }
 
@@ -532,8 +862,11 @@ struct AddRecipients {
     text: String,
 }
 
-async fn add_recipients(State(app): State<AppRef>, headers: HeaderMap, Json(b): Json<AddRecipients>) -> R<Json<Value>> {
-    let r = recipients::add_bulk(&app.db, &b.role, &b.text, &actor(&headers)).map_err(|e| AppError::BadRequest(format!("{e:#}")))?;
+async fn add_recipients(State(app): State<AppRef>, Extension(who): Extension<Identity>, Json(b): Json<AddRecipients>) -> R<Json<Value>> {
+    if b.role != "client" {
+        admin_for_seniors(&who)?;
+    }
+    let r = recipients::add_bulk(&app.db, &b.role, &b.text, &who.username).map_err(|e| AppError::BadRequest(format!("{e:#}")))?;
     Ok(Json(json!(r)))
 }
 
@@ -542,13 +875,31 @@ struct UpdateRecipient {
     active: bool,
 }
 
-async fn update_recipient(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<i64>, Json(b): Json<UpdateRecipient>) -> R<Json<Value>> {
-    recipients::set_active(&app.db, id, b.active, &actor(&headers)).map_err(|e| AppError::NotFound(format!("{e:#}")))?;
+/// Otherwise a worker could name their own address as a reviewer and approve.
+fn admin_for_seniors(who: &Identity) -> R<()> {
+    if who.role == Role::Admin {
+        return Ok(());
+    }
+    Err(AppError::Forbidden("only an admin can change senior reviewers".into()))
+}
+
+fn guard_recipient(app: &AppRef, who: &Identity, id: i64) -> R<()> {
+    let senior = app
+        .db
+        .with(|c| Ok(c.query_row("SELECT role = 'senior' FROM recipients WHERE id = ?1", [id], |r| r.get::<_, bool>(0)).unwrap_or(false)))
+        .map_err(ise)?;
+    if senior { admin_for_seniors(who) } else { Ok(()) }
+}
+
+async fn update_recipient(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<i64>, Json(b): Json<UpdateRecipient>) -> R<Json<Value>> {
+    guard_recipient(&app, &who, id)?;
+    recipients::set_active(&app.db, id, b.active, &who.username).map_err(|e| AppError::NotFound(format!("{e:#}")))?;
     Ok(Json(json!({"ok": true})))
 }
 
-async fn delete_recipient(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<i64>) -> R<Json<Value>> {
-    recipients::delete(&app.db, id, &actor(&headers)).map_err(|e| AppError::NotFound(format!("{e:#}")))?;
+async fn delete_recipient(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<i64>) -> R<Json<Value>> {
+    guard_recipient(&app, &who, id)?;
+    recipients::delete(&app.db, id, &who.username).map_err(|e| AppError::NotFound(format!("{e:#}")))?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -597,7 +948,7 @@ struct ReviewQ {
 fn page(title: &str, body: &str) -> Html<String> {
     Html(format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{}</title><link rel=\"stylesheet\" href=\"/app.css\"></head><body class=\"review-body\"><main class=\"review\">{}</main></body></html>",
+         <title>{}</title><link rel=\"icon\" href=\"/favicon.svg\"><link rel=\"stylesheet\" href=\"/app.css\"></head><body class=\"review-body\"><main class=\"review\">{}</main></body></html>",
         esc(title),
         body
     ))
@@ -612,7 +963,6 @@ async fn review_page(State(app): State<AppRef>, Path(token): Path<String>, Query
         Ok(d) => d,
         Err(e) => return e.into_response(),
     };
-    let preview = render_html(&d.payload, Audience::Review, None).replacen("<head>", "<head><base target=\"_blank\">", 1);
     let pre = q.decision.as_deref().and_then(Decision::parse);
     let form = if let Some(problem) = &info.problem {
         format!("<p class=\"notice bad\">{}</p>", esc(problem))
@@ -642,10 +992,10 @@ async fn review_page(State(app): State<AppRef>, Path(token): Path<String>, Query
         &format!(
             "<header class=\"review-head\"><div class=\"brand\">Digent</div><h1>{}</h1>\
              <p class=\"muted\">{} item(s) will go to clients. Held-back items and portals that could not be read are listed in the draft below.</p></header>\
-             {form}<section class=\"preview-frame\"><iframe title=\"Digest preview\" sandbox=\"allow-popups allow-popups-to-escape-sandbox\" srcdoc=\"{}\"></iframe></section>",
+             {form}<section class=\"preview-frame\"><iframe title=\"Digest preview\" sandbox=\"allow-popups allow-popups-to-escape-sandbox\" src=\"/review/{}/preview\"></iframe></section>",
             esc(&d.subject),
             d.included,
-            esc(&preview)
+            esc(&token)
         ),
     )
     .into_response()
@@ -669,7 +1019,7 @@ async fn review_submit(State(app): State<AppRef>, Path(token): Path<String>, For
         Ok(i) => return (StatusCode::CONFLICT, page("Review", &format!("<h1>Not recorded</h1><p class=\"notice bad\">{}</p>", esc(i.problem.as_deref().unwrap_or(""))))).into_response(),
         Err(e) => return (StatusCode::NOT_FOUND, page("Review", &format!("<h1>Not recorded</h1><p class=\"notice bad\">{}</p>", esc(&e.to_string())))).into_response(),
     };
-    match hitl::decide(&app, &info.digest_id, &f.digest_sha256, dec, &info.reviewer, &f.note, "email link", Some(&token)).await {
+    match hitl::decide(&app, &info.digest_id, &f.digest_sha256, dec, &info.reviewer, &info.reviewer, &f.note, "email link", Some(&token)).await {
         Ok(out) => {
             let mut extra = String::new();
             if let Some(rep) = &out.release {
@@ -695,6 +1045,8 @@ async fn review_submit(State(app): State<AppRef>, Path(token): Path<String>, For
                 AppError::Forbidden(_) => StatusCode::FORBIDDEN,
                 AppError::NotFound(_) => StatusCode::NOT_FOUND,
                 AppError::Conflict(_) => StatusCode::CONFLICT,
+                AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+                AppError::TooMany(_) => StatusCode::TOO_MANY_REQUESTS,
                 AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
             };
             (code, page("Review", &format!("<h1>Not recorded</h1><p class=\"notice bad\">{}</p>{back}", esc(&e.to_string())))).into_response()

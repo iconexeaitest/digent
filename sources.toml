@@ -222,12 +222,35 @@ url = "https://taxinformation.cbic.gov.in/view-pdf/{id}/ENG/Circulars"
 filter = "isActive!=N"
 
 [[sources]]
-id = "mca-notifications"
-name = "MCA: Notifications"
+id = "gazette-mca"
+name = "MCA Notifications (Gazette of India)"
 category = "Corporate Laws"
-kind = "html"
-url = "https://www.mca.gov.in/content/mca/global/en/acts-rules/ebooks/notifications.html"
-notes = "Live test Dec 2026: MCA sits behind Akamai, which answers HTTP 403 to automated requests (headless browsers included). Digent does not get around that. It shows as Blocked in every review email as a reminder; add MCA items by hand to the draft (Add item). The Gazette of India (egazette.gov.in) carries MCA notifications as G.S.R./S.O. and is the lawful alternative to automate later."
+kind = "egazette"
+url = "https://egazette.gov.in/"
+notes = "Rules and notifications of the Ministry of Corporate Affairs from the official Gazette, this month and last. Verified live 29 Dec 2026."
+
+[sources.json]
+ministry = "Ministry of Corporate Affairs"
+
+[[sources]]
+id = "gazette-cbdt"
+name = "CBDT Notifications (Gazette of India)"
+category = "Income Tax"
+kind = "egazette"
+url = "https://egazette.gov.in/"
+notes = "Income-tax notifications (S.O./G.S.R.) as gazetted by the Central Board of Direct Taxes. Verified live 29 Dec 2026."
+
+[sources.json]
+ministry = "Ministry of Finance"
+office = "Central Board of Direct Taxes"
+
+[[sources]]
+id = "mca-notifications"
+name = "MCA: General Circulars"
+category = "Corporate Laws"
+kind = "assisted"
+url = "https://www.mca.gov.in/content/mca/global/en/acts-rules/ebooks/circulars.html"
+notes = "MCA refuses automated readers (HTTP 403), and circulars are not published in the Gazette. Open the page in your browser once a week and record what you find."
 
 [[sources]]
 id = "icai-announcements"

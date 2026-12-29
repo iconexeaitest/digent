@@ -329,7 +329,7 @@ pub fn render_html(p: &Payload, audience: Audience, links: Option<&ReviewLinks>)
 
     if audience == Audience::Review && !p.coverage.is_empty() {
         h.push_str(&format!("<tr><td style=\"padding:28px 24px 4px 24px;\"><div style=\"font-size:15px;font-weight:bold;\">Portals checked for this draft</div>\
-                    <div style=\"font-size:13px;color:{INK2};\">Anything not marked Read was not checked this week. Check those portals by hand before approving.</div></td></tr>"));
+                    <div style=\"font-size:13px;color:{INK2};\">Anything not marked Read or Checked by hand was not covered this week. Check those portals by hand before approving.</div></td></tr>"));
         h.push_str("<tr><td style=\"padding:6px 24px 0 24px;\"><table role=\"presentation\" width=\"100%\" cellpadding=\"5\" cellspacing=\"0\" style=\"font-size:13px;border-collapse:collapse;\">");
         h.push_str(&format!("<tr><th align=\"left\" style=\"border-top:1px solid {INK};border-bottom:1px solid {INK};padding-left:0;\">Portal</th><th align=\"left\" style=\"border-top:1px solid {INK};border-bottom:1px solid {INK};\">Result</th><th align=\"right\" style=\"border-top:1px solid {INK};border-bottom:1px solid {INK};\">Listed</th><th align=\"right\" style=\"border-top:1px solid {INK};border-bottom:1px solid {INK};padding-right:0;\">New</th></tr>"));
         for c in &p.coverage {
@@ -338,6 +338,8 @@ pub fn render_html(p: &Payload, audience: Audience, links: Option<&ReviewLinks>)
                 "empty" => ("Nothing matched", "#9A6B1F"),
                 "blocked" => ("Blocked by portal", "#A33A3A"),
                 "js_only" => ("Needs a browser", "#A33A3A"),
+                "checked" => ("Checked by hand", "#3E7A4F"),
+                "needs_check" => ("Not checked by hand yet", "#A33A3A"),
                 "not_run" => ("Not checked", "#A33A3A"),
                 _ => ("Error", "#A33A3A"),
             };

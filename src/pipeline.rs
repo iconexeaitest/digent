@@ -87,7 +87,7 @@ async fn run_inner(app: &AppRef, run_id: &str, trigger: &str, auto_submit: bool)
 
     let sem = Arc::new(Semaphore::new(PARALLEL_FETCHES));
     let mut set = tokio::task::JoinSet::new();
-    for s in srcs.clone() {
+    for s in srcs.iter().filter(|s| s.kind != crate::intake::KIND).cloned() {
         let client = app.http.clone();
         let sem = sem.clone();
         set.spawn(async move {
@@ -116,6 +116,12 @@ async fn run_inner(app: &AppRef, run_id: &str, trigger: &str, auto_submit: bool)
         tracing::info!(source = outcome.source_id, status = outcome.status.as_str(), found = outcome.items.len(), new, "source done");
     }
 
+    for s in srcs.iter().filter(|s| s.kind == crate::intake::KIND) {
+        if !log_hand_check(app, run_id, &s.id).map_err(hitl::lift)? {
+            summary.notes.push(format!("{} still needs a hand check", s.name));
+        }
+    }
+
     let digest_id = compile(app, Some(run_id), trigger)?;
     let d = hitl::get(app, &digest_id)?;
     summary.included_items = d.included;
@@ -133,6 +139,28 @@ async fn run_inner(app: &AppRef, run_id: &str, trigger: &str, auto_submit: bool)
         }
     }
     Ok(summary)
+}
+
+/// Carries this period's hand check into the run, or records that nobody checked.
+fn log_hand_check(app: &AppRef, run_id: &str, source_id: &str) -> anyhow::Result<bool> {
+    let latest = crate::intake::latest(app, source_id)?;
+    let done = latest.is_some();
+    let (status, at, found, new, note) = match latest {
+        Some((at, who, listed, added)) => (FetchStatus::Checked, at, listed, added, format!("Checked by {who}. {added} added.")),
+        None => (FetchStatus::NeedsCheck, now_utc(), 0, 0, "Nobody has recorded a hand check for this period.".to_string()),
+    };
+    app.db.with(|c| {
+        c.execute(
+            "INSERT INTO fetch_log (run_id, source_id, at, status, found, new_items, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![run_id, source_id, at, status.as_str(), found, new, note],
+        )?;
+        c.execute(
+            "UPDATE sources SET last_run_at = ?1, last_status = ?2, last_error = ?3, last_found = ?4, last_new = ?5 WHERE id = ?6",
+            params![at, status.as_str(), note, found, new, source_id],
+        )?;
+        Ok(())
+    })?;
+    Ok(done)
 }
 
 fn store_outcome(app: &AppRef, run_id: &str, o: &FetchOutcome) -> anyhow::Result<usize> {

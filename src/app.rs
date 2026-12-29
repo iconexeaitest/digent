@@ -9,7 +9,11 @@ pub struct App {
     pub cfg: Config,
     pub data_dir: PathBuf,
     pub db: Db,
-    pub http: reqwest::Client,
+    /// Reads portals; refuses private addresses.
+    pub http: crate::fetch::PortalClient,
+    /// Calls the owner's own Power Automate and Apps Script addresses.
+    pub hooks: reqwest::Client,
+    pub throttle: crate::auth::Throttle,
     /// Only one fetch-and-compile run at a time.
     pub run_lock: tokio::sync::Mutex<()>,
     pub tz: chrono_tz::Tz,
@@ -34,6 +38,10 @@ pub enum AppError {
     Forbidden(String),
     #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
+    Unauthorized(String),
+    #[error("{0}")]
+    TooMany(String),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }

@@ -509,7 +509,7 @@ mod tests {
           {"id": 1010001, "isActive": "N", "notificationNo": "1/2017-Central Tax", "notificationName": "Withdrawn row", "notificationDt": "2017-06-19", "tax": {"id": 1000001}},
           {"id": 1010437, "isActive": "Y", "notificationNo": "5/2026-Customs", "notificationName": "Customs row", "notificationDt": "2026-12-16", "tax": {"id": 1000002}}
         ]"#;
-        let map = crate::sources::JsonMap {
+        let map = crate::sources::JsonMap { ministry: String::new(), office: String::new(),
             items: String::new(),
             title: "{notificationName}".into(),
             date: "notificationDt".into(),

@@ -39,6 +39,7 @@ pub struct Digest {
     pub decided_by: Option<String>,
     pub decision_note: Option<String>,
     pub sent_at: Option<String>,
+    pub submitted_by: Option<String>,
     pub included: usize,
     pub total: usize,
     pub payload: Payload,
@@ -64,6 +65,7 @@ fn digest_from_row(r: &Row) -> rusqlite::Result<Digest> {
         decided_by: r.get("decided_by")?,
         decision_note: r.get("decision_note")?,
         sent_at: r.get("sent_at")?,
+        submitted_by: r.get("submitted_by")?,
         included: payload.included_count(),
         total: payload.total_count(),
         payload,
@@ -273,17 +275,43 @@ pub fn add_manual_item(app: &AppRef, id: &str, m: &ManualItem, actor: &str) -> A
         snapshot_sha256: "manual".into(),
         included: true,
     };
-    let order = &app.cfg.digest.section_order;
-    match d.payload.sections.iter_mut().find(|s| s.category.eq_ignore_ascii_case(&category)) {
-        Some(s) => s.items.push(item),
-        None => {
-            d.payload.sections.push(crate::compiler::Section { category: category.clone(), items: vec![item] });
-            d.payload.sections.sort_by_key(|s| {
-                (order.iter().position(|o| o.eq_ignore_ascii_case(&s.category)).unwrap_or(usize::MAX), s.category.to_lowercase())
-            });
-        }
-    }
+    section_mut(app, &mut d.payload, &category).items.push(item);
     save_draft_payload(app, id, &d.payload, actor, "digest.item_added_by_hand", &item_id.to_string())
+}
+
+/// Puts the result of a hand check into the open Draft: new items and the
+/// coverage line. Returns the draft's id, or None when no draft is open (the
+/// items then go into the next one).
+pub fn merge_hand_check(
+    app: &AppRef,
+    category: &str,
+    items: Vec<crate::compiler::PayloadItem>,
+    cov: crate::compiler::Coverage,
+    actor: &str,
+) -> AppResult<Option<String>> {
+    let Some(mut d) = list(app, 20)?.into_iter().find(|d| d.status == "Draft") else { return Ok(None) };
+    let n = items.len();
+    if n > 0 {
+        section_mut(app, &mut d.payload, category).items.extend(items);
+    }
+    match d.payload.coverage.iter_mut().find(|c| c.source_id == cov.source_id) {
+        Some(c) => *c = cov,
+        None => d.payload.coverage.push(cov),
+    }
+    save_draft_payload(app, &d.id, &d.payload, actor, "digest.hand_check_added", &format!("{n} item(s)"))?;
+    Ok(Some(d.id))
+}
+
+/// The section for a category, created in the configured order when missing.
+fn section_mut<'a>(app: &AppRef, p: &'a mut Payload, category: &str) -> &'a mut crate::compiler::Section {
+    if !p.sections.iter().any(|s| s.category.eq_ignore_ascii_case(category)) {
+        let order = &app.cfg.digest.section_order;
+        p.sections.push(crate::compiler::Section { category: category.to_string(), items: vec![] });
+        p.sections.sort_by_key(|s| {
+            (order.iter().position(|o| o.eq_ignore_ascii_case(&s.category)).unwrap_or(usize::MAX), s.category.to_lowercase())
+        });
+    }
+    p.sections.iter_mut().find(|s| s.category.eq_ignore_ascii_case(category)).expect("section was just added")
 }
 
 pub fn set_note(app: &AppRef, id: &str, note: &str, actor: &str) -> AppResult<Digest> {
@@ -330,7 +358,7 @@ async fn to_drive(app: &AppRef, d: &Digest, event: &str, mut body: serde_json::V
             o.insert("html".into(), json!(render_html(&d.payload, Audience::Client, None)));
         }
     }
-    if let Some(r) = automation::emit_drive(&app.cfg, &app.http, event, &body).await {
+    if let Some(r) = automation::emit_drive(&app.cfg, &app.hooks, event, &body).await {
         let r = r.map_err(|e| format!("{e:#}"));
         if let Err(e) = &r {
             tracing::warn!("Google Drive archive failed for {}: {e}", d.id);
@@ -373,8 +401,8 @@ pub async fn submit(app: &AppRef, id: &str, actor: &str) -> AppResult<DeliveryRe
     app.db
         .tx(|c| {
             let n = c.execute(
-                "UPDATE digests SET status = 'PendingReview', submitted_at = ?1 WHERE id = ?2 AND status = 'Draft' AND digest_sha256 = ?3",
-                params![now_utc(), id, d.digest_sha256],
+                "UPDATE digests SET status = 'PendingReview', submitted_at = ?1, submitted_by = ?4 WHERE id = ?2 AND status = 'Draft' AND digest_sha256 = ?3",
+                params![now_utc(), id, d.digest_sha256, actor],
             )?;
             if n == 0 {
                 return Err(conflict("digest changed while submitting; reload and try again"));
@@ -459,7 +487,7 @@ pub async fn send_review_requests(app: &AppRef, id: &str, actor: &str) -> AppRes
             "html": render_html(&d.payload, Audience::Review, None),
             "text": render_text(&d.payload, Audience::Review, None),
         });
-        for (channel, r) in automation::emit(&app.cfg, &app.http, "digest.review_requested", &d.id, &body).await {
+        for (channel, r) in automation::emit(&app.cfg, &app.hooks, "digest.review_requested", &d.id, &body).await {
             let r = r.map_err(|e| format!("{e:#}"));
             record_dispatch(app, &d, "event", &channel, 0, &r);
             match r {
@@ -563,12 +591,31 @@ pub fn inspect_token(app: &AppRef, token: &str) -> AppResult<TokenInfo> {
     Ok(TokenInfo { digest_id, reviewer, expires_at, usable: problem.is_none(), problem })
 }
 
+/// On unless an admin has switched it off: whoever sent a digest for review
+/// cannot also approve it.
+pub fn second_person_required(c: &rusqlite::Connection) -> bool {
+    crate::db::meta_get(c, "second_person").as_deref() != Some("off")
+}
+
+fn same_person(c: &rusqlite::Connection, digest_id: &str, who: &str) -> anyhow::Result<bool> {
+    let by: Option<String> = c.query_row("SELECT submitted_by FROM digests WHERE id = ?1", [digest_id], |r| r.get(0))?;
+    let Some(by) = by else { return Ok(false) };
+    if by.eq_ignore_ascii_case(who) {
+        return Ok(true);
+    }
+    let email: Option<String> = c.query_row("SELECT email FROM users WHERE username = ?1", [&by], |r| r.get(0)).optional()?;
+    let other: Option<String> = c.query_row("SELECT email FROM users WHERE username = ?1", [who], |r| r.get(0)).optional()?;
+    Ok(email.filter(|e| !e.is_empty()).is_some_and(|e| e.eq_ignore_ascii_case(who) || other.is_some_and(|o| o.eq_ignore_ascii_case(&e))))
+}
+
 /// Records a senior's decision. `token` is set when the decision comes from an emailed link.
 pub async fn decide(
     app: &AppRef,
     id: &str,
     expected_sha: &str,
     decision: Decision,
+    // `who` identifies the person for the second-person rule: a user name or an email.
+    who: &str,
     reviewer: &str,
     note: &str,
     via: &str,
@@ -595,6 +642,11 @@ pub async fn decide(
             }
             if !constant_time_eq(sha.as_bytes(), expected_sha.trim().to_lowercase().as_bytes()) {
                 return Err(conflict("digest_sha256 does not match the current draft; the content changed since it was reviewed"));
+            }
+            if decision == Decision::Approve && second_person_required(c) && same_person(c, id, who)? {
+                return Err(anyhow::Error::new(AppError::Forbidden(
+                    "You sent this digest for review, so someone else must approve it. An admin can change this rule under Settings.".into(),
+                )));
             }
             if let Some(th) = &token_hash {
                 let n = c.execute(
@@ -638,7 +690,7 @@ pub async fn decide(
         let ev = if decision == Decision::Approve { "digest.approved" } else { "digest.rejected" };
         let body = json!({"digest_id": d.id, "digest_sha256": d.digest_sha256, "subject": d.subject,
                           "decided_by": reviewer, "note": note.trim()});
-        for (channel, r) in automation::emit(&app.cfg, &app.http, ev, &d.id, &body).await {
+        for (channel, r) in automation::emit(&app.cfg, &app.hooks, ev, &d.id, &body).await {
             record_dispatch(app, &d, "event", &channel, 0, &r.map_err(|e| format!("{e:#}")));
         }
     }
@@ -743,7 +795,7 @@ pub async fn release(app: &AppRef, id: &str, actor: &str) -> AppResult<DeliveryR
         } else {
             let body = json!({"digest_id": d.id, "digest_sha256": d.digest_sha256, "subject": d.subject,
                               "approved_by": d.decided_by, "clients": clients, "html": html, "text": text});
-            for (channel, r) in automation::emit(&app.cfg, &app.http, "digest.release", &d.id, &body).await {
+            for (channel, r) in automation::emit(&app.cfg, &app.hooks, "digest.release", &d.id, &body).await {
                 let r = r.map_err(|e| format!("{e:#}"));
                 record_dispatch(app, &d, "client", &channel, clients.len(), &r);
                 match r {
@@ -831,9 +883,81 @@ mod tests {
             cfg,
             data_dir: dir.to_path_buf(),
             db,
-            http: reqwest::Client::new(),
+            http: crate::fetch::portal_client(None, true).unwrap(),
+            hooks: reqwest::Client::new(),
+            throttle: Default::default(),
             run_lock: tokio::sync::Mutex::new(()),
         })
+    }
+
+    #[tokio::test]
+    async fn the_submitter_cannot_approve() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+        app.db
+            .with(|c| {
+                c.execute("INSERT INTO users (username, name, email, role, password_hash, created_at) VALUES ('asha','Asha','asha@firm.test','admin','x','t')", [])?;
+                Ok(())
+            })
+            .unwrap();
+        let id = crate::pipeline::compile(&app, None, "asha").unwrap();
+        submit(&app, &id, "asha").await.unwrap();
+        let sha = get(&app, &id).unwrap().digest_sha256;
+        // Neither by user name nor through a link sent to her own address.
+        for who in ["asha", "Asha@firm.test"] {
+            let r = decide(&app, &id, &sha, Decision::Approve, who, "Asha", "", "app", None).await;
+            assert!(matches!(r, Err(AppError::Forbidden(_))), "{who}");
+        }
+        assert_eq!(get(&app, &id).unwrap().status, "PendingReview");
+        let out = decide(&app, &id, &sha, Decision::Approve, "ravi", "Ravi", "", "app", None).await.unwrap();
+        assert_eq!(out.status, "Sent");
+        // With the rule off, the same person may do both.
+        app.db.with(|c| crate::db::meta_set(c, "second_person", "off")).unwrap();
+        let id = crate::pipeline::compile(&app, None, "asha").unwrap();
+        set_note(&app, &id, "Office closed on Friday.", "asha").unwrap();
+        submit(&app, &id, "asha").await.unwrap();
+        let sha = get(&app, &id).unwrap().digest_sha256;
+        assert!(decide(&app, &id, &sha, Decision::Approve, "asha", "Asha", "", "app", None).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn hand_check_reaches_the_open_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+        app.db
+            .with(|c| {
+                c.execute("INSERT INTO sources (id, name, category, url, kind, created_at) VALUES ('mca','MCA: General Circulars','Corporate Laws','https://www.mca.gov.in/c.html','assisted','t')", [])?;
+                Ok(())
+            })
+            .unwrap();
+        let id = crate::pipeline::compile(&app, None, "test").unwrap();
+        let before = get(&app, &id).unwrap();
+        let req = |title: &str| crate::intake::CheckReq {
+            source_id: "mca".into(),
+            listed: 12,
+            items: vec![crate::intake::CheckItem {
+                title: title.into(),
+                url: "https://www.mca.gov.in/c1.pdf".into(),
+                published: Some("2026-12-18".into()),
+                reference: Some("General Circular No. 08/2026".into()),
+            }],
+        };
+        let r = crate::intake::check(&app, &req("Relaxation of additional fees"), "ravi").unwrap();
+        assert_eq!((r.added, r.already_known, r.digest_id.as_deref()), (1, 0, Some(id.as_str())));
+        let d = get(&app, &id).unwrap();
+        assert_ne!(d.digest_sha256, before.digest_sha256);
+        assert_eq!(d.total, before.total + 1);
+        let cov = d.payload.coverage.iter().find(|c| c.source_id == "mca").unwrap();
+        assert_eq!((cov.status.as_str(), cov.found), ("checked", 12));
+        // The same row again is recognised.
+        assert_eq!(crate::intake::check(&app, &req("Relaxation of additional fees"), "ravi").unwrap().already_known, 1);
+        // Refused: a source that is read automatically, and a bad link.
+        let mut bad = req("Some circular title");
+        bad.source_id = "s1".into();
+        assert!(crate::intake::check(&app, &bad, "ravi").is_err());
+        let mut bad = req("Some circular title");
+        bad.items[0].url = "javascript:alert(1)".into();
+        assert!(crate::intake::check(&app, &bad, "ravi").is_err());
     }
 
     fn token_for(app: &AppRef, id: &str) -> String {
@@ -872,7 +996,7 @@ mod tests {
 
         // Cannot release or approve a draft.
         assert!(matches!(release(&app, &id, "t").await, Err(AppError::Conflict(_))));
-        assert!(decide(&app, &id, &d.digest_sha256, Decision::Approve, "p", "", "api", None).await.is_err());
+        assert!(decide(&app, &id, &d.digest_sha256, Decision::Approve, "p", "p", "", "api", None).await.is_err());
 
         // Edit in draft changes the hash.
         let d2 = set_item_included(&app, &id, d.payload.sections[0].items[0].item_id, false, "t").unwrap();
@@ -899,14 +1023,14 @@ mod tests {
 
         // Wrong hash is refused.
         assert!(matches!(
-            decide(&app, &id, &d.digest_sha256, Decision::Approve, "p", "", "link", Some(&tok)).await,
+            decide(&app, &id, &d.digest_sha256, Decision::Approve, "p", "p", "", "link", Some(&tok)).await,
             Err(AppError::Conflict(_))
         ));
         // Reject needs a reason.
-        assert!(decide(&app, &id, &d2.digest_sha256, Decision::Reject, "p", " ", "link", Some(&tok)).await.is_err());
+        assert!(decide(&app, &id, &d2.digest_sha256, Decision::Reject, "p", "p", " ", "link", Some(&tok)).await.is_err());
 
         // Approve via link: auto-release to both clients.
-        let out = decide(&app, &id, &d2.digest_sha256, Decision::Approve, "partner@firm.test", "ok", "link", Some(&tok)).await.unwrap();
+        let out = decide(&app, &id, &d2.digest_sha256, Decision::Approve, "partner@firm.test", "partner@firm.test", "ok", "link", Some(&tok)).await.unwrap();
         assert_eq!(out.status, "Sent", "{out:?}");
         assert_eq!(out.release.as_ref().unwrap().delivered.len(), 2);
 
@@ -935,7 +1059,7 @@ mod tests {
         submit(&app, &id, "t").await.unwrap();
         let tok2 = token_for(&app, &id);
         let sha = get(&app, &id).unwrap().digest_sha256;
-        let out = decide(&app, &id, &sha, Decision::Reject, "partner", "Drop the e-invoice item", "link", Some(&tok2)).await.unwrap();
+        let out = decide(&app, &id, &sha, Decision::Reject, "partner", "partner", "Drop the e-invoice item", "link", Some(&tok2)).await.unwrap();
         assert_eq!(out.status, "Rejected");
         let rev = revise(&app, &id, "t").unwrap();
         let r = get(&app, &rev).unwrap();

@@ -27,6 +27,10 @@ pub enum FetchStatus {
     JsOnly,
     /// Network, TLS, HTTP 5xx or parse error.
     Error,
+    /// A person checked this portal by hand within the digest period.
+    Checked,
+    /// This portal must be checked by hand, and nobody has yet.
+    NeedsCheck,
 }
 
 impl FetchStatus {
@@ -37,6 +41,8 @@ impl FetchStatus {
             Self::Blocked => "blocked",
             Self::JsOnly => "js_only",
             Self::Error => "error",
+            Self::Checked => "checked",
+            Self::NeedsCheck => "needs_check",
         }
     }
 }
@@ -58,11 +64,50 @@ pub struct FetchOutcome {
 }
 
 /// Public intermediates that some portals fail to send (see certs/README.md).
-const BUNDLED_INTERMEDIATES: &[u8] = include_bytes!("../certs/sectigo-public-server-authentication-ca-ov-r36.pem");
+const BUNDLED_INTERMEDIATES: &[&[u8]] = &[
+    include_bytes!("../certs/sectigo-public-server-authentication-ca-ov-r36.pem"),
+    include_bytes!("../certs/lets-encrypt-yr1.pem"),
+    include_bytes!("../certs/isrg-root-yr-by-x1.pem"),
+];
 
-pub fn http_client(extra_ca: Option<&std::path::Path>) -> anyhow::Result<reqwest::Client> {
+/// Largest page Digent will read. The biggest real list (CBIC customs) is about 2 MB.
+const MAX_BODY: usize = 30 * 1024 * 1024;
+
+/// Client for portals. Addresses come from users, so it refuses private ones.
+#[derive(Clone)]
+pub struct PortalClient {
+    pub http: reqwest::Client,
+    pub allow_private: bool,
+}
+
+pub fn portal_client(extra_ca: Option<&std::path::Path>, allow_private: bool) -> anyhow::Result<PortalClient> {
+    let mut b = builder(extra_ca)?.redirect(crate::guard::redirect_policy(allow_private));
+    if !allow_private {
+        b = b.dns_resolver(std::sync::Arc::new(crate::guard::PublicResolver::from_env()));
+    }
+    Ok(PortalClient { http: b.build()?, allow_private })
+}
+
+/// Client for the Power Automate and Apps Script addresses the owner configured.
+pub fn hook_client(extra_ca: Option<&std::path::Path>) -> anyhow::Result<reqwest::Client> {
+    Ok(builder(extra_ca)?.redirect(reqwest::redirect::Policy::limited(8)).build()?)
+}
+
+/// Reads a body up to MAX_BODY, so a hostile or broken site cannot fill memory.
+pub async fn read_limited(mut resp: reqwest::Response) -> anyhow::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| anyhow::anyhow!("reading body: {}", describe_reqwest_error(&e)))? {
+        if out.len() + chunk.len() > MAX_BODY {
+            anyhow::bail!("the page is larger than {} MB; Digent stopped reading", MAX_BODY / 1024 / 1024);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+fn builder(extra_ca: Option<&std::path::Path>) -> anyhow::Result<reqwest::ClientBuilder> {
     let mut b = reqwest::Client::builder();
-    for block in split_pem(BUNDLED_INTERMEDIATES) {
+    for block in BUNDLED_INTERMEDIATES.iter().flat_map(|p| split_pem(p)) {
         b = b.add_root_certificate(reqwest::Certificate::from_pem(&block)?);
     }
     if let Some(path) = extra_ca {
@@ -81,9 +126,7 @@ pub fn http_client(extra_ca: Option<&std::path::Path>) -> anyhow::Result<reqwest
         .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(40))
         .connect_timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::limited(8))
-        .gzip(true)
-        .build()?)
+        .gzip(true))
 }
 
 /// Splits a PEM bundle into one buffer per certificate (native-tls reads only the first).
@@ -104,8 +147,9 @@ fn split_pem(pem: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
-pub async fn fetch_source(client: &reqwest::Client, src: &SourceInput) -> FetchOutcome {
+pub async fn fetch_source(portal: &PortalClient, src: &SourceInput) -> FetchOutcome {
     let started = Instant::now();
+    let client = &portal.http;
     let mut out = FetchOutcome {
         source_id: src.id.clone(),
         status: FetchStatus::Error,
@@ -117,6 +161,24 @@ pub async fn fetch_source(client: &reqwest::Client, src: &SourceInput) -> FetchO
         final_url: None,
         duration_ms: 0,
     };
+
+    let address = match url::Url::parse(src.url.trim()).map_err(anyhow::Error::from).and_then(|u| crate::guard::check_url(&u, portal.allow_private).map(|()| u)) {
+        Ok(u) => u,
+        Err(e) => {
+            out.error = Some(format!("{e:#}"));
+            return out;
+        }
+    };
+    if src.kind == crate::intake::KIND {
+        out.status = FetchStatus::NeedsCheck;
+        out.error = Some("Digent does not read this portal. Open it in your browser and record a hand check.".into());
+        return out;
+    }
+    if src.kind == "egazette" {
+        fetch_gazette(client, src, &address, &mut out).await;
+        out.duration_ms = started.elapsed().as_millis() as u64;
+        return out;
+    }
 
     let mut last_err = String::new();
     let mut response = None;
@@ -156,10 +218,10 @@ pub async fn fetch_source(client: &reqwest::Client, src: &SourceInput) -> FetchO
     out.http_status = Some(code);
     let final_url = resp.url().clone();
     out.final_url = Some(final_url.to_string());
-    let body = match resp.bytes().await {
-        Ok(b) => b.to_vec(),
+    let body = match read_limited(resp).await {
+        Ok(b) => b,
         Err(e) => {
-            out.error = Some(format!("reading body: {}", describe_reqwest_error(&e)));
+            out.error = Some(format!("{e:#}"));
             out.duration_ms = started.elapsed().as_millis() as u64;
             return out;
         }
@@ -202,7 +264,43 @@ pub async fn fetch_source(client: &reqwest::Client, src: &SourceInput) -> FetchO
     out
 }
 
-fn describe_reqwest_error(e: &reqwest::Error) -> String {
+/// The Gazette search takes several steps, and the site is slow at times: one retry.
+async fn fetch_gazette(client: &reqwest::Client, src: &SourceInput, base: &url::Url, out: &mut FetchOutcome) {
+    let today = (chrono::Utc::now() + chrono::Duration::minutes(330)).date_naive(); // the Gazette's dates are IST
+    let mut result = crate::egazette::read(client, base, &src.json.ministry, &src.json.office, today).await;
+    if result.as_ref().is_err_and(|e| e.downcast_ref::<crate::egazette::Refused>().is_none()) {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        result = crate::egazette::read(client, base, &src.json.ministry, &src.json.office, today).await;
+    }
+    match result {
+        Ok(g) => {
+            out.http_status = Some(200);
+            out.snapshot_sha256 = Some(sha256_hex(&g.body));
+            out.body = Some(g.body);
+            out.final_url = Some(base.to_string());
+            match apply_filters(g.items, &src.include_pattern, &src.exclude_pattern) {
+                // A ministry with no notification in two months is a normal answer.
+                Ok(items) => {
+                    out.items = items;
+                    out.status = FetchStatus::Ok;
+                    out.error = g.shortfall;
+                    if out.error.is_some() {
+                        out.status = FetchStatus::Error;
+                    }
+                }
+                Err(e) => out.error = Some(format!("{e:#}")),
+            }
+        }
+        Err(e) => {
+            if e.downcast_ref::<crate::egazette::Refused>().is_some() {
+                out.status = FetchStatus::Blocked;
+            }
+            out.error = Some(format!("{e:#}"));
+        }
+    }
+}
+
+pub fn describe_reqwest_error(e: &reqwest::Error) -> String {
     let mut msg = e.to_string();
     let mut src = std::error::Error::source(e);
     while let Some(s) = src {
@@ -222,7 +320,7 @@ fn describe_reqwest_error(e: &reqwest::Error) -> String {
     msg
 }
 
-fn detect_block(code: u16, body: &str) -> Option<String> {
+pub fn detect_block(code: u16, body: &str) -> Option<String> {
     let head: String = body.chars().take(20_000).collect::<String>().to_lowercase();
     let markers = [
         ("captcha", "CAPTCHA challenge"),
@@ -259,7 +357,7 @@ pub fn looks_js_only(body: &str) -> bool {
 }
 
 /// Used by "Test source": fetch without storing anything.
-pub async fn preview(client: &reqwest::Client, src: &SourceInput) -> FetchOutcome {
+pub async fn preview(client: &PortalClient, src: &SourceInput) -> FetchOutcome {
     let mut out = fetch_source(client, src).await;
     out.body = None;
     out

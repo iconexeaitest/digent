@@ -214,7 +214,7 @@ fn guess_map(rows: &[Value], base: &Url) -> Option<JsonMap> {
 
     let filter = if first.get("isActive").is_some() { "isActive!=N".to_string() } else { String::new() };
     let url = link.map(|k| format!("{{{k}}}")).unwrap_or_else(|| base.to_string());
-    Some(JsonMap { items: String::new(), title: format!("{{{title}}}"), date: date.unwrap_or_default(), reference: reference.unwrap_or_default(), url, filter })
+    Some(JsonMap { ministry: String::new(), office: String::new(), items: String::new(), title: format!("{{{title}}}"), date: date.unwrap_or_default(), reference: reference.unwrap_or_default(), url, filter })
 }
 
 fn json_suggestions(v: &Value, body: &[u8], base: &Url) -> Vec<Suggestion> {

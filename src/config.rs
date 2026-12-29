@@ -18,6 +18,7 @@ pub struct Config {
     pub automation: AutomationConfig,
     pub fetch: FetchConfig,
     pub recipients: SeedRecipients,
+    pub security: SecurityConfig,
     /// Path of the sources file used to seed the database on first run.
     pub sources_file: String,
 }
@@ -33,6 +34,7 @@ impl Default for Config {
             automation: AutomationConfig::default(),
             fetch: FetchConfig::default(),
             recipients: SeedRecipients::default(),
+            security: SecurityConfig::default(),
             sources_file: "sources.toml".into(),
         }
     }
@@ -238,6 +240,24 @@ pub struct FetchConfig {
     /// portals. Needed on Linux/Docker for portals that serve an incomplete chain
     /// (CBIC, Dec 2026). Relative paths are read from the config folder.
     pub extra_ca_file: String,
+    /// Allow portal addresses on the office network (private or loopback). Off by
+    /// default so nobody can use Digent to reach internal machines.
+    pub allow_private_hosts: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecurityConfig {
+    /// Signed out after this many minutes without activity.
+    pub session_idle_minutes: i64,
+    /// Signed out after this many hours in any case.
+    pub session_hours: i64,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self { session_idle_minutes: 60, session_hours: 12 }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -286,6 +306,9 @@ impl Config {
         }
         if self.smtp.client_batch_size == 0 {
             bail!("smtp.client_batch_size must be at least 1");
+        }
+        if self.security.session_idle_minutes < 1 || self.security.session_hours < 1 {
+            bail!("security.session_idle_minutes and security.session_hours must be at least 1");
         }
         self.timezone()?;
         crate::scheduler::parse_cron(&self.schedule.cron)?;

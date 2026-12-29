@@ -45,6 +45,10 @@ pub struct JsonMap {
     pub url: String,
     /// Conditions joined by ';', each `path=value` or `path!=value`.
     pub filter: String,
+    /// Gazette sources: the ministry's exact name on egazette.gov.in.
+    pub ministry: String,
+    /// Gazette sources: keep only this department or office (part of the name).
+    pub office: String,
 }
 
 fn default_kind() -> String {
@@ -109,8 +113,11 @@ impl SourceInput {
         if !matches!(u.scheme(), "http" | "https") {
             bail!("source url must be http or https");
         }
-        if !matches!(self.kind.as_str(), "rss" | "html" | "json") {
-            bail!("source kind must be 'rss', 'html' or 'json'");
+        if !matches!(self.kind.as_str(), "rss" | "html" | "json" | "egazette" | "assisted") {
+            bail!("source kind must be 'rss', 'html', 'json', 'egazette' or 'assisted'");
+        }
+        if self.kind == "egazette" && self.json.ministry.trim().is_empty() {
+            bail!("a Gazette source needs the ministry's name");
         }
         if self.kind == "json" && self.json.title.trim().is_empty() {
             bail!("a JSON source needs a title template, e.g. {{title}}");
@@ -227,6 +234,29 @@ pub fn add_new_defaults(db: &Db, defaults_toml: &str, fresh_install: bool) -> Re
         Ok(())
     })?;
     Ok(added)
+}
+
+/// 0.3.0 tried to read the MCA portal, which refuses automated readers. In
+/// version 2 that entry becomes a hand check; the Gazette covers notifications.
+/// Runs once, and leaves an entry the office has changed alone.
+pub fn upgrade_v2(db: &Db) -> Result<()> {
+    db.with(|c| {
+        if crate::db::meta_get(c, "sources_v2").is_some() {
+            return Ok(());
+        }
+        let n = c.execute(
+            "UPDATE sources SET kind = 'assisted', name = 'MCA: General Circulars', baseline_done = 1,
+                 url = 'https://www.mca.gov.in/content/mca/global/en/acts-rules/ebooks/circulars.html',
+                 last_status = NULL, last_error = NULL, last_run_at = NULL,
+                 notes = 'MCA refuses automated readers (HTTP 403), and circulars are not published in the Gazette. Open the page in your browser once a week and record what you find.'
+             WHERE id = 'mca-notifications' AND kind = 'html' AND url LIKE 'https://www.mca.gov.in/%'",
+            [],
+        )?;
+        if n > 0 {
+            audit(c, "upgrade", "source.updated", None, "mca-notifications is now a hand check")?;
+        }
+        crate::db::meta_set(c, "sources_v2", &now_utc())
+    })
 }
 
 pub fn list(db: &Db) -> Result<Vec<Source>> {

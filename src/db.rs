@@ -94,7 +94,41 @@ CREATE TABLE IF NOT EXISTS digests (
     decided_at     TEXT,
     decided_by     TEXT,
     decision_note  TEXT,
-    sent_at        TEXT
+    sent_at        TEXT,
+    submitted_by   TEXT  -- username (or api / schedule) that sent it for review
+);
+
+-- People who sign in. Passwords are stored as Argon2id hashes only.
+CREATE TABLE IF NOT EXISTS users (
+    id                   INTEGER PRIMARY KEY,
+    username             TEXT NOT NULL UNIQUE,
+    name                 TEXT NOT NULL,
+    email                TEXT NOT NULL DEFAULT '',
+    role                 TEXT NOT NULL CHECK (role IN ('admin','reviewer','worker')),
+    password_hash        TEXT NOT NULL,
+    active               INTEGER NOT NULL DEFAULT 1,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    created_at           TEXT NOT NULL,
+    last_login_at        TEXT
+);
+
+-- Only the SHA-256 of a session cookie is stored.
+CREATE TABLE IF NOT EXISTS sessions (
+    token_sha256 TEXT PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at   TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at   TEXT NOT NULL
+);
+
+-- A person opened a portal that refuses automated readers and recorded the result.
+CREATE TABLE IF NOT EXISTS hand_checks (
+    id        INTEGER PRIMARY KEY,
+    source_id TEXT NOT NULL,
+    at        TEXT NOT NULL,
+    actor     TEXT NOT NULL,
+    listed    INTEGER NOT NULL DEFAULT 0,
+    added     INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS review_tokens (
@@ -140,7 +174,8 @@ CREATE TABLE IF NOT EXISTS audit_log (
     actor     TEXT NOT NULL,
     action    TEXT NOT NULL,
     digest_id TEXT,
-    detail    TEXT NOT NULL DEFAULT ''
+    detail    TEXT NOT NULL DEFAULT '',
+    hash      TEXT NOT NULL DEFAULT ''  -- SHA-256 over this row and the previous hash
 );
 
 CREATE TABLE IF NOT EXISTS meta (
@@ -236,6 +271,8 @@ impl Db {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&conn).context("migrating database")?;
         conn.execute_batch(SCHEMA).context("applying schema")?;
+        add_column(&conn, "digests", "submitted_by", "TEXT")?;
+        add_column(&conn, "audit_log", "hash", "TEXT NOT NULL DEFAULT ''")?;
         conn.execute_batch("INSERT INTO items_fts (items_fts) VALUES ('rebuild');").ok();
         Ok(Self { conn: Arc::new(Mutex::new(conn)) })
     }
@@ -294,12 +331,137 @@ pub fn now_utc() -> String {
     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+fn add_column(conn: &Connection, table: &str, column: &str, decl: &str) -> Result<()> {
+    let has = conn
+        .prepare(&format!("PRAGMA table_info({table})"))?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .any(|c| c == column);
+    if !has {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
+    }
+    Ok(())
+}
+
+fn chain_hash(prev: &str, at: &str, actor: &str, action: &str, digest_id: Option<&str>, detail: &str) -> String {
+    let row = serde_json::json!([prev, at, actor, action, digest_id, detail]).to_string();
+    crate::extract::sha256_hex(row.as_bytes())
+}
+
+/// Appends to the audit log. Each row carries a hash over itself and the row
+/// before it, so an edit made outside Digent breaks the chain.
 pub fn audit(conn: &Connection, actor: &str, action: &str, digest_id: Option<&str>, detail: &str) -> Result<()> {
+    let prev: String = conn
+        .query_row("SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+        .unwrap_or_default();
+    let at = now_utc();
+    let hash = chain_hash(&prev, &at, actor, action, digest_id, detail);
     conn.execute(
-        "INSERT INTO audit_log (at, actor, action, digest_id, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![now_utc(), actor, action, digest_id, detail],
+        "INSERT INTO audit_log (at, actor, action, digest_id, detail, hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![at, actor, action, digest_id, detail, hash],
     )?;
     Ok(())
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct ChainReport {
+    pub intact: bool,
+    pub checked: i64,
+    /// Rows written before version 2, which carry no hash.
+    pub unhashed: i64,
+    pub first_broken_id: Option<i64>,
+}
+
+pub fn verify_audit(conn: &Connection) -> Result<ChainReport> {
+    let mut st = conn.prepare("SELECT id, at, actor, action, digest_id, detail, hash FROM audit_log ORDER BY id")?;
+    let mut rows = st.query([])?;
+    let mut rep = ChainReport { intact: true, checked: 0, unhashed: 0, first_broken_id: None };
+    let mut prev = String::new();
+    while let Some(r) = rows.next()? {
+        let hash: String = r.get(6)?;
+        if hash.is_empty() && prev.is_empty() {
+            rep.unhashed += 1;
+            continue;
+        }
+        let digest: Option<String> = r.get(4)?;
+        let want = chain_hash(
+            &prev,
+            &r.get::<_, String>(1)?,
+            &r.get::<_, String>(2)?,
+            &r.get::<_, String>(3)?,
+            digest.as_deref(),
+            &r.get::<_, String>(5)?,
+        );
+        if want != hash {
+            rep.intact = false;
+            rep.first_broken_id = Some(r.get(0)?);
+            break;
+        }
+        rep.checked += 1;
+        prev = hash;
+    }
+    Ok(rep)
+}
+
+pub fn meta_get(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).ok()
+}
+
+pub fn meta_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", [key, value])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_chain_detects_an_edit_made_outside() {
+        let db = Db::open_in_memory().unwrap();
+        db.with(|c| {
+            for i in 0..5 {
+                audit(c, "asha", "test.event", None, &format!("row {i}"))?;
+            }
+            assert!(verify_audit(c)?.intact);
+            assert_eq!(verify_audit(c)?.checked, 5);
+            // The trigger refuses an ordinary edit.
+            assert!(c.execute("UPDATE audit_log SET detail = 'x' WHERE id = 3", []).is_err());
+            // Someone with the file and a SQLite tool can drop the trigger; the chain still shows it.
+            c.execute_batch("DROP TRIGGER trg_audit_no_update; UPDATE audit_log SET detail = 'x' WHERE id = 3;")?;
+            let r = verify_audit(c)?;
+            assert!(!r.intact);
+            assert_eq!(r.first_broken_id, Some(3));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn upgrades_a_version_0_3_database() {
+        let c = Connection::open_in_memory().unwrap();
+        // The parts of the 0.3.0 schema that version 2 changes.
+        c.execute_batch(
+            "CREATE TABLE audit_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
+                digest_id TEXT, detail TEXT NOT NULL DEFAULT '');
+             INSERT INTO audit_log (at, actor, action) VALUES ('t', 'old', 'digest.sent');
+             CREATE TABLE digests (id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 1, parent_id TEXT, run_id TEXT,
+                period_start TEXT NOT NULL, period_end TEXT NOT NULL, status TEXT NOT NULL, payload_json TEXT NOT NULL,
+                digest_sha256 TEXT NOT NULL, subject TEXT NOT NULL, created_at TEXT NOT NULL, submitted_at TEXT,
+                decided_at TEXT, decided_by TEXT, decision_note TEXT, sent_at TEXT);",
+        )
+        .unwrap();
+        let db = Db::init(c).unwrap();
+        db.with(|c| {
+            audit(c, "new", "test", None, "")?;
+            let r = verify_audit(c)?;
+            assert!(r.intact);
+            assert_eq!((r.unhashed, r.checked), (1, 1));
+            c.query_row("SELECT count(submitted_by) FROM digests", [], |_| Ok(()))?;
+            Ok(())
+        })
+        .unwrap();
+    }
 }
 
 #[cfg(test)]
