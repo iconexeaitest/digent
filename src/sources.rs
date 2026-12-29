@@ -255,6 +255,11 @@ pub fn upgrade_v2(db: &Db) -> Result<()> {
         if n > 0 {
             audit(c, "upgrade", "source.updated", None, "mca-notifications is now a hand check")?;
         }
+        // The certificate is built in since 0.4, so the old advice only confuses.
+        c.execute(
+            "UPDATE sources SET notes = replace(notes, ' On Linux and Docker, CBIC serves an incomplete certificate chain: set [fetch] extra_ca_file (see README). Windows fetches the missing certificate itself.', '')",
+            [],
+        )?;
         crate::db::meta_set(c, "sources_v2", &now_utc())
     })
 }

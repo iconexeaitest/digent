@@ -216,12 +216,16 @@ fn store_outcome(app: &AppRef, run_id: &str, o: &FetchOutcome) -> anyhow::Result
                 new += 1;
             }
         }
+        // A short list where everything is new may have pushed older notices off the page.
+        let note = (o.status == FetchStatus::Ok && new >= 5 && new == o.items.len())
+            .then(|| format!("All {new} notices listed are new, so earlier ones from this period may no longer be on the list. Look at the portal once."))
+            .or_else(|| o.error.clone());
         if o.status == FetchStatus::Ok && !baseline_done {
             c.execute("UPDATE sources SET baseline_done = 1 WHERE id = ?1", [&o.source_id])?;
         }
         c.execute(
             "UPDATE sources SET last_run_at = ?1, last_status = ?2, last_error = ?3, last_found = ?4, last_new = ?5 WHERE id = ?6",
-            params![now, o.status.as_str(), o.error, o.items.len() as i64, new as i64, o.source_id],
+            params![now, o.status.as_str(), note, o.items.len() as i64, new as i64, o.source_id],
         )?;
         c.execute(
             "INSERT INTO fetch_log (run_id, source_id, at, status, http_status, found, new_items, error, snapshot_sha256, duration_ms)
@@ -234,7 +238,7 @@ fn store_outcome(app: &AppRef, run_id: &str, o: &FetchOutcome) -> anyhow::Result
                 o.http_status.map(i64::from),
                 o.items.len() as i64,
                 new as i64,
-                o.error,
+                note,
                 o.snapshot_sha256,
                 o.duration_ms as i64
             ],

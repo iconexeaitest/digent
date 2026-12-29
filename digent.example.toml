@@ -34,10 +34,16 @@ section_order = ["GST", "Income Tax", "Customs", "Corporate Laws", "RBI / FEMA",
 disclaimer = "Titles and links are reproduced as published on the official portals. Read the source document before acting on any item."
 
 [fetch]
-# PEM file of extra CA/intermediate certificates to trust when reading portals.
-# CBIC (taxinformation.cbic.gov.in) serves an incomplete chain; Windows fills the
-# gap itself, Linux and Docker do not. See README, "CBIC on Linux and Docker".
+# Digent brings the certificates that CBIC and the Gazette leave out. Set this only if
+# your network inspects encrypted traffic with its own certificate (PEM file).
 extra_ca_file = ""
+# Sources on the office network (10.x, 192.168.x, this PC). Off, so that nobody can use
+# Digent to look around inside your network.
+allow_private_hosts = false    # true only if you read an intranet page
+
+[security]
+session_idle_minutes = 60      # signed out after this long without activity
+session_hours = 12             # and at the latest after this
 
 [smtp]
 transport = "file"             # file = write .eml files to data/mail-outbox (safe first run); smtp = really send

@@ -11,4 +11,14 @@ macro_rules! images {
     };
 }
 
-images!();
+images!(
+    "approve.webp",
+    "ask.webp",
+    "audit.webp",
+    "checks.webp",
+    "dashboard.webp",
+    "draft.webp",
+    "review.webp",
+    "users.webp",
+    "wizard.webp",
+);

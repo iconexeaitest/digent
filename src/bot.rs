@@ -372,7 +372,7 @@ fn status(app: &AppRef) -> AppResult<(String, serde_json::Value)> {
             .ok();
         let mut st = c.prepare(
             "SELECT name, last_status FROM sources WHERE enabled = 1 AND kind != 'manual'
-               AND last_status IS NOT NULL AND last_status NOT IN ('ok') ORDER BY name",
+               AND last_status IS NOT NULL AND last_status NOT IN ('ok', 'checked') ORDER BY name",
         )?;
         let problems: Vec<(String, String)> =
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(Result::ok).collect();

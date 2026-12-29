@@ -755,6 +755,9 @@ fn new_tab(html: &str) -> String {
 
 async fn review_preview(State(app): State<AppRef>, Path(token): Path<String>) -> R<Response> {
     let info = hitl::inspect_token(&app, &token)?;
+    if let Some(problem) = info.problem {
+        return Err(AppError::Forbidden(problem));
+    }
     let d = hitl::get(&app, &info.digest_id)?;
     Ok(Html(new_tab(&render_html(&d.payload, Audience::Review, None))).into_response())
 }
@@ -963,11 +966,13 @@ async fn review_page(State(app): State<AppRef>, Path(token): Path<String>, Query
         Ok(d) => d,
         Err(e) => return e.into_response(),
     };
+    // A used or expired link shows neither the form nor the digest.
+    if let Some(problem) = &info.problem {
+        let body = format!("<h1>Review link</h1><p class=\"notice bad\">{}</p><p>To read this digest again, sign in to Digent.</p>", esc(problem));
+        return (StatusCode::GONE, page("Review link", &body)).into_response();
+    }
     let pre = q.decision.as_deref().and_then(Decision::parse);
-    let form = if let Some(problem) = &info.problem {
-        format!("<p class=\"notice bad\">{}</p>", esc(problem))
-    } else {
-        format!(
+    let form = format!(
             "<form method=\"post\" class=\"decision\">\
                <input type=\"hidden\" name=\"digest_sha256\" value=\"{sha}\">\
                <fieldset><legend>Your decision</legend>\
@@ -985,8 +990,7 @@ async fn review_page(State(app): State<AppRef>, Path(token): Path<String>, Query
             who = esc(&info.reviewer),
             short = &d.digest_sha256[..12],
             exp = esc(&crate::compiler::fmt_date(&info.expires_at)),
-        )
-    };
+        );
     page(
         "Review digest",
         &format!(

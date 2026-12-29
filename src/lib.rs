@@ -62,6 +62,8 @@ enum Cmd {
     Init,
     /// Validate configuration and sources, then exit.
     Check,
+    /// Exit 0 if Digent answers on its port (the container's health check).
+    Health,
     /// Set a new password for a user (asks for it). For an admin who is locked out.
     ResetPassword { username: String },
 }
@@ -135,10 +137,25 @@ fn start_log() {
         .init();
 }
 
+/// On Windows the installed app keeps its data in one place; the command line
+/// finds it there unless this folder has its own digent.toml.
+fn config_path(given: PathBuf) -> PathBuf {
+    if cfg!(windows) && given == Path::new("digent.toml") && !given.exists() {
+        if let Some(d) = std::env::var_os("LOCALAPPDATA") {
+            let installed = Path::new(&d).join("Digent").join("digent.toml");
+            if installed.exists() {
+                return installed;
+            }
+        }
+    }
+    given
+}
+
 /// The command-line program: `digent serve`, `digent run` and so on.
 pub async fn cli() -> Result<()> {
     start_log();
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    cli.config = config_path(cli.config);
     match cli.command.unwrap_or(Cmd::Serve) {
         Cmd::Init => {
             let w = init_files(&cli.config)?;
@@ -164,6 +181,16 @@ pub async fn cli() -> Result<()> {
             let app = build_app(&cli.config)?;
             let s = pipeline::run(&app, "cli", submit).await.map_err(|e| anyhow::anyhow!("{e}"))?;
             println!("{}", serde_json::to_string_pretty(&s)?);
+            Ok(())
+        }
+        Cmd::Health => {
+            let (cfg, _) = Config::load(&cli.config)?;
+            let port = cfg.server.bind.rsplit(':').next().unwrap_or("8080").to_string();
+            let url = format!("http://127.0.0.1:{port}/healthz");
+            let ok = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(4)).build()?.get(&url).send().await?;
+            if !ok.status().is_success() {
+                bail!("{url} answered {}", ok.status());
+            }
             Ok(())
         }
         Cmd::ResetPassword { username } => {

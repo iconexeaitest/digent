@@ -9,6 +9,22 @@ readme = "README.md"
 keywords = ["regulatory", "digest", "hitl", "power-automate", "scraper"]
 categories = ["command-line-utilities", "web-programming"]
 
+default-run = "digent"
+
+[lib]
+path = "src/lib.rs"
+
+# The server and command line: Linux, Docker, macOS and Windows.
+[[bin]]
+name = "digent"
+path = "src/main.rs"
+doc = false
+
+# The Windows program with its own window (installed as Digent.exe).
+[[bin]]
+name = "digent-desktop"
+path = "src/desktop.rs"
+
 [dependencies]
 anyhow = "1"
 axum = "0.8"
@@ -37,6 +53,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+tao = "0.38"
+wry = "0.58"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 tempfile = "3"

@@ -84,11 +84,33 @@ answer = """
 [[entry]]
 id = "blocked"
 title = "Why a portal shows Blocked"
-keywords = ["blocked", "403", "mca", "why is mca", "captcha", "akamai", "access denied", "cbdt"]
+keywords = ["blocked", "403", "why is mca", "captcha", "akamai", "access denied", "refused"]
 answer = """
-Blocked means the portal refused automated requests (HTTP 403 or 429, or a CAPTCHA page). MCA and parts of the Income Tax Department site do this. Digent does not disguise itself or get around such blocks.
+Blocked means the portal refused automated requests (HTTP 403 or 429, or a CAPTCHA page). Digent does not disguise itself or get around such blocks.
 
-The portal stays in the coverage table of every review email so nobody assumes it was checked. Check it by hand and use "Add item" on the draft to include what you find. The Gazette of India (egazette.gov.in) carries MCA notifications as G.S.R./S.O. if you want a source that can be read later."""
+MCA does this. Its rules and notifications are read from the Gazette of India instead, where they take legal effect. Its General Circulars are not in the Gazette, so a person looks once a week and pastes the list under Hand checks.
+
+For any other portal that refuses, open Sources, edit it and choose the type Hand check. Digent then reminds you every week."""
+
+[[entry]]
+id = "gazette"
+title = "How MCA and CBDT notifications are read"
+keywords = ["gazette", "egazette", "mca", "cg-dl-e", "gazette id", "how is mca read", "corporate affairs"]
+answer = """
+Digent asks egazette.gov.in for everything the ministry published this month and last month, and links to the signed PDF. The reference such as CG-DL-E-19122026-278961 is the Gazette ID: region, date of publication, serial number. The G.S.R. or S.O. number is printed inside the PDF.
+
+The Gazette lists every notification of a ministry, including appointments, so untick what clients do not need."""
+
+[[entry]]
+id = "roles"
+title = "Who can do what"
+keywords = ["role", "roles", "admin", "worker", "reviewer rights", "permission", "second person", "cannot approve"]
+answer = """
+Admin: everything, including users and settings.
+Reviewer: reads the draft, approves or rejects, sees the audit log.
+Worker: reads portals, edits the draft, records hand checks, sends for review.
+
+Whoever sends a digest for review cannot approve it. An admin can switch that rule off under Users."""
 
 [[entry]]
 id = "empty"
