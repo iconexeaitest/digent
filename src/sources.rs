@@ -66,10 +66,35 @@ pub struct Source {
     pub last_new: Option<i64>,
 }
 
-#[derive(Deserialize)]
-struct SourcesFile {
+#[derive(Deserialize, Serialize)]
+pub struct SourcesFile {
     #[serde(default)]
-    sources: Vec<SourceInput>,
+    pub sources: Vec<SourceInput>,
+}
+
+/// The office's sources as a sources.toml file, for backup or sharing.
+pub fn export_toml(db: &Db) -> Result<String> {
+    let sources: Vec<SourceInput> = list(db)?.into_iter().map(|s| s.input).collect();
+    let body = toml::to_string(&SourcesFile { sources })?;
+    Ok(format!(
+        "# Digent sources exported {}. Import on the Sources tab, or use as sources.toml.\n\n{body}",
+        now_utc()
+    ))
+}
+
+/// Adds or updates every source in a sources.toml text. All are checked before any is saved.
+pub fn import_toml(db: &Db, text: &str, actor: &str) -> Result<Vec<String>> {
+    let file: SourcesFile = toml::from_str(text).context("not a valid sources file")?;
+    anyhow::ensure!(!file.sources.is_empty(), "the file has no [[sources]] entries");
+    anyhow::ensure!(file.sources.len() <= 200, "at most 200 sources per import");
+    for s in &file.sources {
+        s.validate().with_context(|| format!("source '{}'", s.id))?;
+        anyhow::ensure!(s.kind != "manual", "source '{}': kind manual cannot be imported", s.id);
+    }
+    for s in &file.sources {
+        upsert(db, s, actor)?;
+    }
+    Ok(file.sources.iter().map(|s| s.name.clone()).collect())
 }
 
 impl SourceInput {

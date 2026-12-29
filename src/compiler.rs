@@ -230,7 +230,7 @@ pub struct ReviewLinks {
     pub digest_sha256: String,
 }
 
-const FONT: &str = "Arial, Helvetica, sans-serif";
+const FONT: &str = "'Open Sans', Roboto, Arial, Helvetica, sans-serif";
 // Grayscale house palette; colour only for status words.
 const INK: &str = "#1A1A1A";
 const INK2: &str = "#595959";

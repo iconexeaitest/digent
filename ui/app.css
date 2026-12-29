@@ -1,5 +1,16 @@
-/* Digent. One typeface, grayscale, hairline rules. Colour is used only for
-   status words and their dots. */
+/* Digent. Grayscale, hairline rules; colour only for status words and dots.
+   Typefaces are bundled (/fonts) so the app makes no outside requests. */
+@font-face { font-family: "Open Sans"; src: url("/fonts/open-sans.woff2") format("woff2"); font-weight: 300 800; font-display: swap; }
+@font-face { font-family: "Montserrat"; src: url("/fonts/montserrat.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Roboto"; src: url("/fonts/roboto.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+
+/* Typeface choice (Settings > Typeface); default pairs Open Sans text with Montserrat headings. */
+:root { --font-body: "Open Sans", Arial, sans-serif; --font-head: "Montserrat", "Open Sans", Arial, sans-serif; }
+:root[data-font="open-sans"]  { --font-body: "Open Sans", Arial, sans-serif;  --font-head: "Open Sans", Arial, sans-serif; }
+:root[data-font="montserrat"] { --font-body: "Montserrat", Arial, sans-serif; --font-head: "Montserrat", Arial, sans-serif; }
+:root[data-font="roboto"]     { --font-body: "Roboto", Arial, sans-serif;     --font-head: "Roboto", Arial, sans-serif; }
+:root[data-font="arial"]      { --font-body: Arial, Helvetica, sans-serif;    --font-head: Arial, Helvetica, sans-serif; }
+
 :root {
   --ink: #1A1A1A;
   --ink2: #595959;
@@ -13,7 +24,7 @@
   --pending: #9A6B1F;     --pending-bg: #F5ECDC;
   --neutral: #4A6378;     --neutral-bg: #E4EAF0;
   --r: 2px;
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-body);
   font-size: 15px;
   color: var(--ink);
   background: var(--paper);
@@ -22,8 +33,9 @@
 body { margin: 0; line-height: 1.5; }
 a { color: var(--ink); text-decoration-thickness: 1px; text-underline-offset: 2px; }
 a:hover { color: var(--ink2); }
-h1 { font-size: 26px; font-weight: bold; margin: 0; letter-spacing: -0.01em; }
-h2 { font-size: 15px; font-weight: bold; margin: 0 0 10px; }
+h1, h2, h3, .wordmark, .stage .n, .figure b { font-family: var(--font-head); }
+h1 { font-size: 26px; font-weight: 700; margin: 0; letter-spacing: -0.015em; }
+h2 { font-size: 15px; font-weight: 700; margin: 0 0 10px; }
 h3 { font-size: 14px; margin: 18px 0 6px; }
 p { margin: 0 0 10px; }
 .muted { color: var(--ink2); }
@@ -36,7 +48,7 @@ code, .mono, kbd { font-family: Consolas, Menlo, monospace; font-size: 13px; }
 /* ---- shell: left rail + main column ---------------------------------- */
 .shell { display: grid; grid-template-columns: 208px 1fr; min-height: 100vh; }
 .rail { border-right: 1px solid var(--rule); padding: 26px 0 20px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
-.wordmark { font-size: 21px; font-weight: bold; text-decoration: none; padding: 0 22px; letter-spacing: -0.02em; }
+.wordmark { font-size: 21px; font-weight: 800; text-decoration: none; padding: 0 22px; letter-spacing: -0.02em; }
 .rail-sub { font-size: 12px; color: var(--ink2); padding: 2px 22px 22px; }
 #nav { display: flex; flex-direction: column; }
 #nav a { text-decoration: none; color: var(--ink2); padding: 7px 22px; }
@@ -79,14 +91,14 @@ main:focus { outline: none; }
 .stages { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--ink); margin: 6px 0 14px; }
 .stage { padding: 14px 18px 16px 0; }
 .stage + .stage { padding-left: 18px; border-left: 1px solid var(--hair); }
-.stage .n { font-size: 40px; line-height: 1; font-weight: bold; color: var(--rule); font-variant-numeric: tabular-nums; }
+.stage .n { font-size: 40px; line-height: 1; font-weight: 600; color: var(--rule); font-variant-numeric: tabular-nums; }
 .stage.done .n, .stage.now .n { color: var(--ink); }
 .stage .t { font-weight: bold; margin-top: 10px; }
 .stage .s { font-size: 13px; color: var(--ink2); margin-top: 2px; }
 @media (max-width: 760px) { .stages { grid-template-columns: 1fr 1fr; } .stage:nth-child(3) { border-left: 0; padding-left: 0; } }
 
 .figures { display: flex; gap: 48px; flex-wrap: wrap; }
-.figure b { display: block; font-size: 32px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.figure b { display: block; font-size: 32px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .figure span { color: var(--ink2); font-size: 13px; }
 
 /* ---- status: a dot and a word -------------------------------------- */
@@ -121,7 +133,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--i
 .btn:focus-visible, a:focus-visible, button.link:focus-visible, #nav a:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
 @media (max-width: 700px) { .grid2 { grid-template-columns: 1fr; } }
-.check { display: flex; gap: 8px; align-items: center; font-weight: normal; font-size: 14px; }
+.check { display: flex; gap: 8px; align-items: flex-start; font-weight: normal; font-size: 14px; }
 fieldset.json { border: 0; border-top: 1px solid var(--hair); margin: 18px 0 0; padding: 6px 0 0; }
 fieldset.json legend { font-size: 13px; font-weight: bold; padding: 0 8px 0 0; }
 

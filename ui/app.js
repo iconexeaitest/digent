@@ -401,8 +401,13 @@ const KIND = { rss: "Feed", html: "Page", json: "Data" };
 async function sourcesView() {
   const list = await api("/sources");
   render(h`
-    <div class="page-head"><div><h1>Sources</h1><div class="sub">Portals read on every run. Press Test after adding one, or when a portal shows Nothing matched.</div></div>
-      <button class="btn primary" id="add">Add source</button></div>
+    <div class="page-head"><div><h1>Sources</h1><div class="sub">Portals read on every run. Add any official page that lists notices; Digent works out how to read it.</div></div>
+      <div class="actions" style="margin:0">
+        <a class="btn quiet" href="/api/sources/export" id="export">Export</a>
+        <button class="btn quiet" id="import">Import</button>
+        <button class="btn" id="add">Add manually</button>
+        <button class="btn primary" id="wizard">Add your own portal</button>
+      </div></div>
     <table class="list"><thead><tr><th>Source</th><th>Section</th><th>Type</th><th>Last result</th><th></th></tr></thead><tbody>
       ${list.map((s) => h`<tr><td><b>${s.name}</b>${s.enabled ? "" : h` ${badge("disabled")}`}<div class="small"><a href="${s.url}" target="_blank" rel="noopener" class="muted">${s.url.length > 90 ? s.url.slice(0, 90) + "…" : s.url}</a></div>
           ${s.notes ? h`<div class="muted small">${s.notes}</div>` : ""}</td>
@@ -410,9 +415,116 @@ async function sourcesView() {
         <td>${s.last_status ? h`${badge(s.last_status)}<div class="muted small num">${fmt(s.last_run_at)}, ${s.last_found ?? 0} listed, ${s.last_new ?? 0} new</div>${s.last_error ? h`<div class="small" style="color:var(--adverse)">${s.last_error}</div>` : ""}` : h`<span class="muted small">not run</span>`}</td>
         <td style="white-space:nowrap"><button class="btn small quiet" data-edit="${s.id}">Edit / Test</button></td></tr>`)}
     </tbody></table>
-    <dialog id="src-dlg"></dialog>`);
+    <dialog id="src-dlg"></dialog>
+    <dialog id="wiz-dlg"></dialog>
+    <dialog id="imp-dlg"><form method="dialog" id="imp-form">
+      <h2>Import sources</h2>
+      <p class="muted small">Paste a sources file exported from another Digent, or choose the file. Sources with the same ID are updated; nothing is deleted.</p>
+      <input type="file" id="imp-file" accept=".toml,text/plain">
+      <label for="imp-text">Contents</label><textarea id="imp-text" rows="10" class="mono" placeholder="[[sources]]&#10;id = &quot;...&quot;"></textarea>
+      <div class="actions"><button class="btn primary" value="ok">Import</button><button class="btn quiet" value="cancel" formnovalidate>Cancel</button></div>
+    </form></dialog>`);
   document.getElementById("add").onclick = () => editSource({ ...emptySource }, true);
+  document.getElementById("wizard").onclick = () => portalWizard();
+  // Export through fetch so an API key, when set, is sent.
+  document.getElementById("export").onclick = async (e) => {
+    e.preventDefault();
+    const text = await act(() => api("/sources/export"));
+    if (!text) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "application/toml" }));
+    a.download = "digent-sources.toml";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  const imp = document.getElementById("imp-dlg");
+  document.getElementById("import").onclick = () => imp.showModal();
+  document.getElementById("imp-file").onchange = async (e) => {
+    const f = e.target.files[0];
+    if (f) document.getElementById("imp-text").value = await f.text();
+  };
+  imp.onclose = async () => {
+    if (imp.returnValue !== "ok") return;
+    const r = await act(() => api("/sources/import", { body: { text: document.getElementById("imp-text").value } }), (r) => `${r.imported.length} source(s) imported`);
+    if (r) sourcesView();
+  };
   view.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => editSource(list.find((s) => s.id === b.dataset.edit), false)));
+}
+
+// ---------- add your own portal (guided) ---------------------------------------
+function portalWizard() {
+  const dlg = document.getElementById("wiz-dlg");
+  let result = null, pick = 0;
+  const step1 = (url = "", msg = "") => {
+    dlg.innerHTML = h`<form id="wz1">
+      <h2>Add your own portal</h2>
+      <p class="muted small">Paste the address of an official page that lists notifications, circulars or updates. Digent reads it once, works out how it is built, and shows what it would pick up. Nothing is saved until you press Save.</p>
+      <label for="wz-url">Page address</label>
+      <input type="url" id="wz-url" required placeholder="https://www.example.gov.in/circulars" value="${url}">
+      ${msg ? h`<div class="notice">${msg}</div>` : ""}
+      <div class="actions"><button class="btn primary" type="submit" id="wz-go">Look at this page</button><button class="btn quiet" type="button" id="wz-x">Cancel</button></div>
+    </form>`[RAW];
+    dlg.querySelector("#wz-x").onclick = () => dlg.close();
+    dlg.querySelector("#wz1").onsubmit = async (e) => {
+      e.preventDefault();
+      const u = dlg.querySelector("#wz-url").value.trim();
+      const go = dlg.querySelector("#wz-go");
+      go.disabled = true; go.textContent = "Reading the page";
+      result = await act(() => api("/sources/detect", { body: { url: u } }));
+      go.disabled = false; go.textContent = "Look at this page";
+      if (!result) return;
+      if (!result.suggestions.length) return step1(u, result.advice || "Nothing usable was found on this page.");
+      pick = 0;
+      step2(u);
+    };
+  };
+  const step2 = (url) => {
+    const r = result, sg = r.suggestions[pick], p = r.proposed;
+    const KINDNAME = { rss: "Feed", json: "Data endpoint", html: "Listing page" };
+    dlg.innerHTML = h`<form id="wz2">
+      <h2>What Digent found</h2>
+      <p class="small muted">${url}</p>
+      ${r.suggestions.length > 1 ? h`<label>Ways to read it</label>
+        ${r.suggestions.map((x, i) => h`<label class="check"><input type="radio" name="wz-pick" value="${i}" ${raw(i === pick ? "checked" : "")}>
+          <span><b>${KINDNAME[x.kind]}</b>: ${x.note}</span></label>`)}` : h`<p><b>${KINDNAME[sg.kind]}</b>: ${sg.note}</p>`}
+      <h3>Sample of what it would pick up</h3>
+      <table class="list"><tbody>${sg.items.slice(0, 8).map((i) => h`<tr><td>${i.title}<div class="muted small">${[i.published ? fmtDay(i.published) : "no date found", i.reference].filter(Boolean).join(" · ")}</div></td></tr>`)}</tbody></table>
+      ${sg.dated === 0 ? h`<p class="small"><span class="st warn">No dates</span> Items without dates are still reported when they first appear.</p>` : ""}
+      <div class="grid2">
+        <div><label for="wz-name">Name</label><input type="text" id="wz-name" required value="${p.name || ""}" placeholder="e.g. IFSCA Circulars"></div>
+        <div><label for="wz-cat">Section in the email</label><input type="text" id="wz-cat" required list="wz-cats" value="${p.category}"></div>
+        <div><label for="wz-inc">Keep only titles with</label><input type="text" id="wz-inc" placeholder="optional, e.g. circular|notification"></div>
+        <div><label for="wz-exc">Leave out titles with</label><input type="text" id="wz-exc" placeholder="optional, e.g. tender|recruitment"></div>
+      </div>
+      <datalist id="wz-cats"><option>GST</option><option>Income Tax</option><option>Customs</option><option>Corporate Laws</option><option>RBI / FEMA</option><option>SEBI</option><option>ICAI</option><option>Other</option></datalist>
+      <p class="muted small">On the first run, what is listed now is recorded as history; only items that appear later, or are dated this week, go into the digest.</p>
+      <div class="actions">
+        <button class="btn primary" type="submit">Save portal</button>
+        <button class="btn" type="button" id="wz-adv">Adjust settings</button>
+        <button class="btn quiet" type="button" id="wz-back">Back</button>
+      </div></form>`[RAW];
+    dlg.querySelectorAll("[name=wz-pick]").forEach((rb) => (rb.onchange = () => { pick = +rb.value; step2(url); }));
+    const build = () => ({
+      ...emptySource,
+      id: p.id, name: dlg.querySelector("#wz-name").value.trim(), category: dlg.querySelector("#wz-cat").value.trim(),
+      url: sg.url, kind: sg.kind, item_selector: sg.item_selector, json: { ...emptyJson, ...sg.json },
+      include_pattern: dlg.querySelector("#wz-inc").value.trim(), exclude_pattern: dlg.querySelector("#wz-exc").value.trim(),
+      notes: `Added with the portal wizard on ${new Date().toLocaleDateString("en-IN")}.`,
+    });
+    dlg.querySelector("#wz-back").onclick = () => step1(url);
+    dlg.querySelector("#wz-adv").onclick = () => { const s = build(); dlg.close(); editSource(s, true); };
+    dlg.querySelector("#wz2").onsubmit = async (e) => {
+      e.preventDefault();
+      const s = build();
+      const existing = await api("/sources");
+      let id = s.id || "portal", n = 2;
+      while (existing.some((x) => x.id === id)) id = `${s.id}-${n++}`;
+      s.id = id;
+      if (await act(() => api("/sources", { body: s }), `Saved ${s.name}. It is read on the next run.`)) { dlg.close(); sourcesView(); }
+    };
+  };
+  step1();
+  dlg.showModal();
 }
 
 function editSource(s, isNew) {
@@ -546,6 +658,14 @@ async function settingsView() {
       <tr><td>Extra certificates</td><td>${c.extra_ca_file ? h`<code>${c.extra_ca_file}</code>` : "none"}</td></tr>
       <tr><td>Data folder</td><td><code>${c.data_dir}</code></td></tr>
     </tbody></table>
+    <label for="font-pick">Typeface on this PC</label>
+    <select id="font-pick">
+      <option value="">Open Sans with Montserrat headings</option>
+      <option value="open-sans">Open Sans</option>
+      <option value="montserrat">Montserrat</option>
+      <option value="roboto">Roboto</option>
+      <option value="arial">Arial</option>
+    </select>
     <label for="test-to">Send a test email</label>
     <div style="display:flex;gap:8px"><input type="email" id="test-to" placeholder="you@yourfirm.in"><button class="btn" id="test-mail">Send</button></div>
     </section></div>
@@ -553,6 +673,12 @@ async function settingsView() {
       ${runs.map((r) => h`<tr><td class="num">${fmt(r.started_at)}</td><td>${r.trigger}</td><td>${r.status}${r.error ? h`<div class="small" style="color:var(--adverse)">${r.error}</div>` : ""}</td><td class="r num">${r.sources_ok} / ${r.sources_failed}</td><td class="r num">${r.new_items}</td></tr>`)}
     </tbody></table></section>
     <p class="muted small">Digent ${s.version}</p>`);
+  const fp = document.getElementById("font-pick");
+  fp.value = localStorage.getItem("digent.font") || "";
+  fp.onchange = () => {
+    if (fp.value) { localStorage.setItem("digent.font", fp.value); document.documentElement.dataset.font = fp.value; }
+    else { localStorage.removeItem("digent.font"); delete document.documentElement.dataset.font; }
+  };
   document.getElementById("test-mail").onclick = () => act(() => api("/mail/test", { body: { to: document.getElementById("test-to").value } }), (r) => r.result);
 }
 

@@ -51,6 +51,9 @@ pub struct FetchOutcome {
     pub snapshot_sha256: Option<String>,
     #[serde(skip)]
     pub body: Option<Vec<u8>>,
+    /// Address after redirects.
+    #[serde(skip)]
+    pub final_url: Option<String>,
     pub duration_ms: u64,
 }
 
@@ -111,6 +114,7 @@ pub async fn fetch_source(client: &reqwest::Client, src: &SourceInput) -> FetchO
         error: None,
         snapshot_sha256: None,
         body: None,
+        final_url: None,
         duration_ms: 0,
     };
 
@@ -151,6 +155,7 @@ pub async fn fetch_source(client: &reqwest::Client, src: &SourceInput) -> FetchO
     let code = resp.status().as_u16();
     out.http_status = Some(code);
     let final_url = resp.url().clone();
+    out.final_url = Some(final_url.to_string());
     let body = match resp.bytes().await {
         Ok(b) => b.to_vec(),
         Err(e) => {
@@ -240,7 +245,7 @@ fn detect_block(code: u16, body: &str) -> Option<String> {
     }
 }
 
-fn looks_js_only(body: &str) -> bool {
+pub fn looks_js_only(body: &str) -> bool {
     let lower = body.to_lowercase();
     let markers = ["<app-root", "ng-version", "id=\"root\"", "id=\"app\"", "__next_data__", "enable javascript"];
     let visible = scraper::Html::parse_document(body)

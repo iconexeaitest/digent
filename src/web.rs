@@ -18,6 +18,13 @@ use serde_json::{json, Value};
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 const APP_JS: &str = include_str!("../ui/app.js");
 const APP_CSS: &str = include_str!("../ui/app.css");
+const FONT_OPEN_SANS: &[u8] = include_bytes!("../ui/fonts/open-sans-latin-wght-normal.woff2");
+const FONT_MONTSERRAT: &[u8] = include_bytes!("../ui/fonts/montserrat-latin-wght-normal.woff2");
+const FONT_ROBOTO: &[u8] = include_bytes!("../ui/fonts/roboto-latin-wght-normal.woff2");
+
+fn font(bytes: &'static [u8]) -> impl axum::response::IntoResponse {
+    ([(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "public, max-age=31536000, immutable")], bytes)
+}
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
@@ -55,6 +62,9 @@ pub fn router(app: AppRef) -> Router {
         .route("/runs", get(list_runs).post(start_run))
         .route("/sources", get(list_sources).post(save_source))
         .route("/sources/test", post(test_source))
+        .route("/sources/detect", post(detect_source))
+        .route("/sources/export", get(export_sources))
+        .route("/sources/import", post(import_sources))
         .route("/sources/{id}", axum::routing::delete(delete_source))
         .route("/digests", get(list_digests))
         .route("/digests/compile", post(compile_now))
@@ -83,6 +93,9 @@ pub fn router(app: AppRef) -> Router {
         .route("/", get(|| async { Html(INDEX_HTML) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
         .route("/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS) }))
+        .route("/fonts/open-sans.woff2", get(|| async { font(FONT_OPEN_SANS) }))
+        .route("/fonts/montserrat.woff2", get(|| async { font(FONT_MONTSERRAT) }))
+        .route("/fonts/roboto.woff2", get(|| async { font(FONT_ROBOTO) }))
         .route("/healthz", get(|| async { Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION")})) }))
         .route("/review/{token}", get(review_page).post(review_submit))
         .nest("/api", api)
@@ -259,6 +272,112 @@ async fn test_source(State(app): State<AppRef>, Json(s): Json<SourceInput>) -> R
     s.validate().map_err(|e| AppError::BadRequest(format!("{e:#}")))?;
     let out = fetch::preview(&app.http, &s).await;
     Ok(Json(json!(out)))
+}
+
+#[derive(Deserialize)]
+struct DetectReq {
+    url: String,
+}
+
+/// Looks at one address and proposes how to read it. Saves nothing.
+async fn detect_source(State(app): State<AppRef>, Json(b): Json<DetectReq>) -> R<Json<Value>> {
+    let url = url::Url::parse(b.url.trim())
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+        .ok_or_else(|| AppError::BadRequest("enter the full address, starting with https://".into()))?;
+    let probe = SourceInput {
+        id: "probe".into(),
+        name: "probe".into(),
+        category: "Other".into(),
+        url: url.to_string(),
+        kind: "html".into(),
+        item_selector: String::new(),
+        link_selector: String::new(),
+        include_pattern: String::new(),
+        exclude_pattern: String::new(),
+        enabled: true,
+        notes: String::new(),
+        json: Default::default(),
+    };
+    let out = fetch::fetch_source(&app.http, &probe).await;
+    let base = out.final_url.as_deref().and_then(|u| url::Url::parse(u).ok()).unwrap_or_else(|| url.clone());
+    let blocked = matches!(out.status, fetch::FetchStatus::Blocked);
+    let mut analysis = match (&out.body, blocked) {
+        (Some(body), false) if out.http_status.is_some_and(|c| (200..300).contains(&c)) => crate::detect::analyse(body, &base),
+        _ => crate::detect::Analysis::default(),
+    };
+    // A feed the page advertises beats anything scraped from it: check it and put it first.
+    for feed in analysis.feed_links.clone().into_iter().take(2) {
+        let mut f = probe.clone();
+        f.url = feed.clone();
+        f.kind = "rss".into();
+        let fo = fetch::fetch_source(&app.http, &f).await;
+        if !fo.items.is_empty() {
+            let n = fo.items.len();
+            let dated = fo.items.iter().filter(|i| i.published.is_some()).count();
+            analysis.suggestions.insert(
+                0,
+                crate::detect::Suggestion {
+                    kind: "rss".into(),
+                    url: feed,
+                    item_selector: String::new(),
+                    json: Default::default(),
+                    found: n,
+                    dated,
+                    note: format!("The page advertises a feed with {n} entries. Feeds rarely break when a site is redesigned."),
+                    items: fo.items,
+                },
+            );
+        }
+    }
+    let advice = if blocked {
+        Some("The portal refused automated requests. Digent does not get around that. Keep checking it by hand and use Add item by hand on the draft.".to_string())
+    } else if out.http_status.is_none() || !out.http_status.is_some_and(|c| (200..300).contains(&c)) {
+        Some(format!("Could not load the page: {}", out.error.clone().unwrap_or_default()))
+    } else if analysis.suggestions.is_empty() {
+        let text = out.body.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
+        Some(if fetch::looks_js_only(&text) {
+            "This page is drawn by JavaScript, so its list is not in the page itself. Open it in Chrome or Edge, press F12, choose Network and then Fetch/XHR, reload, and click the request that holds the list. Paste that request's address here.".into()
+        } else {
+            "No list of notices was found on this page. Try the page that lists the notifications or circulars themselves.".into()
+        })
+    } else {
+        None
+    };
+    for s in &mut analysis.suggestions {
+        s.items.truncate(15);
+    }
+    Ok(Json(json!({
+        "status": out.status,
+        "http_status": out.http_status,
+        "advice": advice,
+        "page_title": analysis.page_title,
+        "suggestions": analysis.suggestions,
+        "proposed": {
+            "id": crate::detect::guess_id(&base),
+            "name": analysis.page_title.split(" | ").next().and_then(|t| t.split(" - ").next()).and_then(|t| t.split(" : ").next()).unwrap_or("").trim().chars().take(80).collect::<String>(),
+            "category": crate::detect::guess_category(&base),
+        }
+    })))
+}
+
+async fn export_sources(State(app): State<AppRef>) -> R<Response> {
+    let text = sources::export_toml(&app.db).map_err(ise)?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/toml; charset=utf-8"), (header::CONTENT_DISPOSITION, "attachment; filename=\"digent-sources.toml\"")],
+        text,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct ImportReq {
+    text: String,
+}
+
+async fn import_sources(State(app): State<AppRef>, headers: HeaderMap, Json(b): Json<ImportReq>) -> R<Json<Value>> {
+    let names = sources::import_toml(&app.db, &b.text, &actor(&headers)).map_err(|e| AppError::BadRequest(format!("{e:#}")))?;
+    Ok(Json(json!({"imported": names})))
 }
 
 // ----- digests -----------------------------------------------------------------

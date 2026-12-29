@@ -9,6 +9,7 @@ mod bot;
 mod compiler;
 mod config;
 mod db;
+mod detect;
 mod extract;
 mod fetch;
 mod hitl;
