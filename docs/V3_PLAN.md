@@ -44,4 +44,8 @@ A chat page for questions on the DPDP Act and Rules and the GDPR, answered by an
 - It gets no client names or addresses. The model's address must be on this PC or the office network unless the admin allows otherwise.
 - Accepted only after a fixed set of questions with known answers, including questions that must be refused. The owner supplies or approves that set.
 
+- Two ways to connect, chosen by the admin: a model on the office's own machine, or a hosted one with an API key (`DIGENT_CHAT_KEY`, environment variable only). The page always shows which one is in use and where questions go.
+- For a hosted model the admin confirms once that the provider's terms were read: no training on inputs, how long they are kept, in which country. The audit log records the confirmation.
+- Before a question goes to a hosted model, Digent stops it if it contains an email address, phone number, PAN, Aadhaar number, GSTIN or a client's name on record, and shows what it found. This lowers the risk; it does not catch everything.
+
 Check before building: licence and hardware needs of the chosen model.
