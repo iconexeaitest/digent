@@ -36,8 +36,8 @@ services:
       DIGENT_PUBLIC_URL: ${DIGENT_PUBLIC_URL:-http://localhost:8080}
       # Needed for the first page and for Power Automate
       DIGENT_API_KEY: ${DIGENT_API_KEY:?set DIGENT_API_KEY in .env}
-      DIGENT_MCP_KEY: ${DIGENT_MCP_KEY:?set DIGENT_MCP_KEY in .env}
-      DIGENT_YOUTUBE_KEY: ${DIGENT_YOUTUBE_KEY:?set DIGENT_YOUTUBE_KEY in .env}
+      DIGENT_MCP_KEY: ${DIGENT_MCP_KEY:-}               # optional: docs/MCP.md
+      DIGENT_YOUTUBE_KEY: ${DIGENT_YOUTUBE_KEY:-}       # optional: docs/YOUTUBE.md
       # SMTP password, used when [smtp] transport = "smtp"
       DIGENT_SMTP_PASSWORD: ${DIGENT_SMTP_PASSWORD:-}
       # Power Automate "When an HTTP request is received" URL (optional)
