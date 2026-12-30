@@ -1,1 +1,1 @@
-digent 2.0.0 installed without administrator rights, opened in its own window (1 web view), listened on 127.0.0.1:8080 only, opened once, closed, installed over itself, removed. The data stayed.
+digent 2.1.0 installed without administrator rights, opened in its own window (1 web view), listened on 127.0.0.1:8080 only, opened once, closed, installed over itself, removed. The data stayed.
