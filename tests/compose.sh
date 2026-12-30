@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Checks docker-compose.yml the way a new user meets it, in a folder of its own.
 #   tests/compose.sh            builds the image first
-#   tests/compose.sh --built    uses the image digent:2.0 that is there
+#   tests/compose.sh --built    uses the image digent:2.1 that is there
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 if docker inspect digent > /dev/null 2>&1; then echo "A container named digent exists here; nothing was tested"; exit 1; fi
-[ "${1:-}" = --built ] || docker build -t digent:2.0 "$root"
+[ "${1:-}" = --built ] || docker build -t digent:2.1 "$root"
 work=$(mktemp -d)
 cd "$work"
 cp "$root/docker-compose.yml" "$root/.env.example" .

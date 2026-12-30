@@ -234,7 +234,7 @@ Everything lives in the `data` folder: `digent.db` (SQLite), `snapshots/` (a raw
 
 ## Docs
 
-- [Build plan](docs/BUILD_PLAN_V2.html), [test cases](docs/test-report/) and [test report](docs/test-report/) for 2.0
+- [Build plan of 2.0](docs/BUILD_PLAN_V2.html), [test cases](docs/test-report/) and [test report](docs/test-report/) for 2.1
 - [User guide](docs/guide/) (Word)
 - [docs/LEARN_RUST.md](docs/LEARN_RUST.md): learn Rust from Digent's own code
 

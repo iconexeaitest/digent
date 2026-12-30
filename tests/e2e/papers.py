@@ -22,7 +22,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 FEAT, PORT, SITES, WIN = (Path(p) for p in sys.argv[1:5])
-VERSION = "2.0"
+VERSION = "2.1"
 INK, GREY = RGBColor(0x1A, 0x1A, 0x1A), RGBColor(0x59, 0x59, 0x59)
 features = json.loads((FEAT / "results.json").read_text())
 live = json.loads((PORT / "live.json").read_text())
@@ -228,8 +228,8 @@ def guide(pages, heads):
     w.steps(["On the dashboard, press **Read portals now** and wait about a minute.", "Open the draft. Untick items that clients do not need.", "Write a note at the top if you want one.", "Look at the list of portals below the items. If one could not be read, look at that portal yourself and add what is new with **Add an item**.", "Press **Send for review**."])
     w.pic(F("draft"), "A draft: items on the left, the client's email on the right")
     w.p("After sending, the content is locked. To change it, recall the draft; the link already emailed to the senior then stops working.")
-    w.h("MCA: the weekly hand check")
-    w.p("The MCA website refuses automated programs. Digent therefore takes MCA's rules and notifications from the Gazette of India, without any work from you. General Circulars are not in the Gazette, so somebody looks once a week. It takes a minute:")
+    w.h("MCA and Income Tax: the weekly hand check")
+    w.p("The MCA website refuses automated programs. Digent therefore takes MCA's rules and notifications from the Gazette of India, without any work from you. General Circulars are not in the Gazette, so somebody looks once a week. It takes a minute. The circulars and notifications pages of incometaxindia.gov.in refuse programs too and are checked the same way:")
     w.steps(["Open **Hand checks** and press **Open www.mca.gov.in**.", "On the MCA page, select the list of circulars and copy it (Ctrl+C).", "Click into the box in Digent and paste (Ctrl+V). Digent picks out the circulars and ticks those of this week.", "Save. If there is nothing new, press **Nothing new this week** instead."])
     w.pic(F("check-paste"), "The pasted list; circulars of this week are ticked")
     w.p("The senior's email says who checked and when. If nobody did, it says that too.")
@@ -243,6 +243,21 @@ def guide(pages, heads):
     w.steps(["Under **Sources**, press **Add a source** and choose a portal page or feed.", "Paste the address of the page that lists the notices.", "Digent shows what it would pick up. If that looks right, save."])
     w.pic(F("wizard"), "What Digent found, before anything is saved")
     w.p("If a page refuses programs, choose a hand check instead. For the rules of any other ministry, choose the Gazette of India.")
+    w.h("Categories and filters")
+    w.p("Every source belongs to a category, and categories are the sections of the email. Open **Categories** to add your own, rename them or change their order. Economics, Geopolitics and Data Protection are there to start with.")
+    w.pic(F("categories"), "Categories, in the order of the email")
+    w.p("The buttons above the dashboard map show one area, day by day. Click a day to list its notices.")
+    w.pic(F("filter-cell"), "GST only, with one day chosen")
+    w.p("**Notices** holds everything on record, with filters for category, source, words and dates. If a notice is in the wrong category, change it there. An open draft follows; a digest already in review does not change.")
+    w.h("YouTube channels")
+    w.p("The admin needs a free key for the YouTube Data API v3 from Google Cloud. Open a command window, enter this line with the key, and restart Digent:")
+    w.p("setx DIGENT_YOUTUBE_KEY \"your-key\"")
+    w.steps(["Under **Sources**, press **Add a source** and choose **A YouTube channel**.", "Type its name, @handle or address and pick the right one.", "Choose the category and save. New videos come with the next reading."])
+    w.pic(F("youtube-add"), "Choosing the channel and its category")
+    w.p("YouTube does not give programs the transcripts of other people's videos. Open the video, press Show transcript, copy it, and paste it under **Add the transcript**. Its words can then be searched. In a draft you can select a passage and quote it; Digent refuses words that are not in the transcript.")
+    w.pic(F("quote"), "A quotation in the draft and in the client's email")
+    w.h("Connect an AI assistant")
+    w.p("An assistant that speaks MCP can search notices and read digests. It cannot approve, send or change anything. Set DIGENT_MCP_KEY to a random key of 16 characters or more, restart Digent and follow docs/MCP.md in the repository. What the assistant reads goes to its provider, unapproved drafts included.")
     w.h("Send real emails")
     w.p("For the admin. In the folder %LOCALAPPDATA%\\Digent, open digent.toml with Notepad and fill in the part [smtp]: host, port, user name, sender, and transport = \"smtp\". The password does not belong in the file. Open a command window and enter this line with your password:")
     w.p("setx DIGENT_SMTP_PASSWORD \"your-app-password\"")
@@ -277,21 +292,21 @@ def report(pages, heads):
     ok = sum(r["status"] == "Pass" for r in features["results"]); wok = sum(r["status"] == "Pass" for r in win["results"]); n = len(features["results"])
     read = [r for r in live["results"] if r["result"].startswith("Read")]
     w.h("Result")
-    w.p(f"All {n} feature and security tests passed, on Linux and on Windows. {len(read)} of {len(live['results'])} portal lists were read live. The two others, both of the Income Tax Department's own site, could not be reached from the test network and are not tested. MCA refuses automated programs; its notifications were read from the Gazette of India.")
-    w.table(["Check", "Result"], [["Features and security through a browser, Linux", f"{ok} of {n} passed"], ["The same, Windows, with the program that is given out", f"{wok} of {len(win['results'])} passed"], ["Portal lists read live", f"{len(read)} of {len(live['results'])}, {len(live['results']) - len(read)} not tested"], ["One complete live run", f"{live['run']['sources_ok']} of {live['run']['sources_ok'] + live['run']['sources_failed']} automatic sources, {live['run']['new_items']} new notices, {live['run']['seconds']:.0f} seconds"], ["Unit and workflow tests in Rust", "46 passed"], ["Windows installer: install, open, close, update, remove", "passed"], ["Docker Compose", "10 of 10 checks passed"], ["Upgrade of a copy of 0.3.0 data", "all records kept"], ["Known vulnerabilities in the 448 libraries", "1 found and fixed, none open"]], [10.2, 5.7], 11)
+    w.p(f"All {n} feature and security tests passed, on Linux and on Windows. {len(read)} of {len(live['results'])} portal lists were read live. MCA and the Income Tax Department's own site refuse automated programs. Their notifications were read from the Gazette of India, and their circulars are weekly hand checks.")
+    w.table(["Check", "Result"], [["Features and security through a browser, Linux", f"{ok} of {n} passed"], ["The same, Windows, with the program that is given out", f"{wok} of {len(win['results'])} passed"], ["Portal lists read live", f"{len(read)} of {len(live['results'])}"], ["One complete live run", f"{live['run']['sources_ok']} of {live['run']['sources_ok'] + live['run']['sources_failed']} automatic sources, {live['run']['new_items']} new notices, {live['run']['seconds']:.0f} seconds"], ["Unit and workflow tests in Rust", "57 passed"], ["Windows installer: install, open, close, update, remove", "passed"], ["Docker Compose", "10 of 10 checks passed"], ["Upgrade of 2.0 data", "draft fingerprint, audit log and sources kept"], ["MCP with the official client 1.32.3, over HTTP and as a program", "passed"], ["Known vulnerabilities in the libraries", "none open when 2.0 was checked; no library was added since"]], [10.2, 5.7], 11)
     if heads: w.contents(heads)
     w.h("Not tested", new_page=True)
-    w.bullets(["The lists of incometaxindia.gov.in (circulars, notifications). They are switched off in Digent; CBDT notifications come from the Gazette and from e-Filing news.", "Sending through a real SMTP server, a real Power Automate flow and a real Google Drive. No accounts were available. Emails were checked as files, and the calls against stand-in services.", "MCA circulars were pasted from a stand-in copy of the MCA table, because the MCA site refuses the test browser. The first real hand check is worth watching.", "Windows was tested on GitHub's Windows Server machine, not on a Windows 10 or 11 PC. The installer is not signed.", "Load with many people at once, and a review by an outside security tester."])
+    w.bullets(["YouTube with a real key. None was available, so the YouTube tests run against a stand-in for Google's interface. Google's own server was reached and refused a dummy key as expected.", "Hand checks with the real Income Tax pages. The site answers automated programs with HTTP 403.", "Sending through a real SMTP server, a real Power Automate flow and a real Google Drive. No accounts were available. Emails were checked as files, and the calls against stand-in services.", "MCA circulars were pasted from a stand-in copy of the MCA table, because the MCA site refuses the test browser. The first real hand check is worth watching.", "Windows was tested on GitHub's Windows Server machine, not on a Windows 10 or 11 PC. The installer is not signed.", "Load with many people at once, and a review by an outside security tester."])
     w.h("Portals")
     w.p(f"Each list was read with the Test button of Digent on {ist(live['at'])}, from the official server. Nothing is simulated in this chapter.")
-    w.table(["List", "Result", "Newest notice"], [[r["name"], result_of(r), short(r.get("newest") or "-")] for r in sorted(live["results"], key=lambda r: r["name"])] + [["MCA: General Circulars", "Refused (HTTP 403); hand check", "-"]], [4.9, 4.6, 6.4], 9.5)
+    w.table(["List", "Result", "Newest notice"], [[r["name"], result_of(r), short(r.get("newest") or "-")] for r in sorted(live["results"], key=lambda r: r["name"])] + [[n, "Refused (HTTP 403); hand check", "-"] for n in ("MCA: General Circulars", "Income Tax: notifications", "Income Tax: circulars")], [4.9, 4.6, 6.4], 9.5)
     done = set()
     for name, start, site in SITE_OF:
         w.h(name, 2)
         rows = [r for r in live["results"] if r["id"].startswith(start) and r["id"] not in done]
         done |= {r["id"] for r in rows}
         if site is None:
-            w.p("Not tested. The test network does not allow this address, so the picture shows Digent reporting an error, as it should."); rows = rows[:1]
+            w.p("The site answers automated programs with Access Denied (HTTP 403). Digent does not work around that. CBDT notifications are read from the Gazette (above); circulars are checked by hand."); rows = []
         elif site in ("rbi", "sebi", "icai", "incometax"):
             w.pic(SITES / f"{site}.png", f"The official page, opened in the test browser ({sites[site]['url'].split('?')[0]})", 15.92, 9)
         elif site == "gstn":
@@ -323,8 +338,10 @@ def report(pages, heads):
     w.p("tests/compose.sh starts from an empty folder and follows the instructions in docker-compose.yml. All ten checks passed, on GitHub with the unchanged Dockerfile:")
     w.bullets(["It refuses to start without DIGENT_API_KEY and says why.", "It starts and answers; the health check works inside the container.", "The first page refuses a wrong key; the right key makes the admin.", "Without sign-in the API answers 401.", "The file system is read-only, all privileges are dropped, there is no shell, and only this PC can reach it.", "A new container keeps users and data.", "The password reset works beside the running container.", "Key and passwords are in no file and not in the log."])
     w.h("Faults found while testing")
-    w.p("All are corrected in this version.")
+    w.p("All are corrected.")
     w.table(["Found", "Corrected"], [
+        ["2.0: a CBIC source opened raw data in the browser", "Every source opens the portal's own page"],
+        ["A quotation across two time stamps was refused", "Time stamps are ignored when words are compared"],
         ["The Gazette leaves out two certificates, so Linux and Docker could not read it", "Both are built in and checked against the root"],
         ["A used review link still showed the digest", "It now shows only that the link was used"],
         ["The bundled SQLite had a published weakness (RUSTSEC-2026-0459)", "Updated"],
