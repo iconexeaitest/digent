@@ -74,7 +74,8 @@ pub fn allowed(role: Role, method: &Method, path: &str) -> bool {
     let post = method == Method::POST;
     match (seg.as_slice(), get, post) {
         // Reading the work is open to everyone who can sign in.
-        (["status" | "dashboard" | "runs" | "digests"], true, _) => true,
+        (["status" | "dashboard" | "runs" | "digests" | "notices" | "categories"], true, _) => true,
+        (["notices", _, "transcript"], true, _) => true,
         (["digests", _] | ["digests", _, "preview"], true, _) => true,
         (["sources" | "recipients"] | ["ask", "unanswered" | "knowledge"], true, _) => role != Automation,
         (["ask"], _, true) => role != Automation,
@@ -83,8 +84,11 @@ pub fn allowed(role: Role, method: &Method, path: &str) -> bool {
         (["digests", _, "items"] | ["digests", _, "items", _] | ["digests", _, "note"], _, true) => matches!(role, Worker | Automation),
         (["digests", _, "submit" | "recall" | "resend-review" | "revise"], _, true) => matches!(role, Worker | Automation),
         (["digests", _, "release" | "mark-forwarded"], _, true) => true,
+        (["notices", _, "category" | "transcript"], _, true) => role == Worker,
+        // Removing a category is for the admin.
+        (["categories"] | ["categories", "rename" | "order"], _, true) => role == Worker,
         (["intake", ..], _, true) => role == Worker,
-        (["sources"] | ["sources", "test" | "detect"], _, true) => role == Worker,
+        (["sources"] | ["sources", "test" | "detect" | "channels"], _, true) => role == Worker,
         (["sources", "export"], true, _) => role == Worker,
         // Client addresses; the handler keeps senior reviewers admin-only.
         (["recipients"] | ["recipients", _], _, _) => role == Worker,
@@ -518,6 +522,16 @@ mod tests {
             (&p, "/users/1/password", false, false, false),
             (&p, "/settings/security", false, false, false),
             (&p, "/mail/test", false, false, false),
+            (&g, "/notices", true, true, true),
+            (&g, "/notices/4/transcript", true, true, true),
+            (&p, "/notices/4/transcript", true, false, false),
+            (&p, "/notices/4/category", true, false, false),
+            (&g, "/categories", true, true, true),
+            (&p, "/categories", true, false, false),
+            (&p, "/categories/rename", true, false, false),
+            (&p, "/categories/order", true, false, false),
+            (&p, "/categories/remove", false, false, false),
+            (&p, "/sources/channels", true, false, false),
             (&g, "/something/new", false, false, false),
         ];
         for (m, path, w, r, a) in table {

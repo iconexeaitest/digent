@@ -259,7 +259,7 @@ pub fn compile(app: &AppRef, run_id: Option<&str>, actor: &str) -> AppResult<Str
         .db
         .with(|c| {
             let mut st = c.prepare(
-                "SELECT i.id, i.title, i.url, i.published, i.reference, i.source_id, s.name, s.category, i.first_seen_at, i.snapshot_sha256
+                "SELECT i.id, i.title, i.url, i.published, i.reference, i.source_id, s.name, coalesce(i.category, s.category), i.first_seen_at, i.snapshot_sha256
                  FROM items i JOIN sources s ON s.id = i.source_id
                  WHERE i.baseline = 0 AND i.claimed_by IS NULL AND s.enabled = 1 AND i.first_seen_at >= ?1
                  ORDER BY i.id",
@@ -307,7 +307,8 @@ pub fn compile(app: &AppRef, run_id: Option<&str>, actor: &str) -> AppResult<Str
         })
         .map_err(hitl::lift)?;
 
-    let payload = build_payload(&app.cfg.digest, period_start, today, &now_utc(), candidates, coverage, "");
+    let order = crate::categories::names(&app.db).map_err(hitl::lift)?;
+    let payload = build_payload(&app.cfg.digest, &order, period_start, today, &now_utc(), candidates, coverage, "");
     let id = hitl::insert_draft(app, &payload, run_id, None, actor)?;
     Ok(id)
 }

@@ -15,7 +15,7 @@
 # DIGENT_PORT_BIND=0.0.0.0. Over the internet, put a reverse proxy with https in front.
 services:
   digent:
-    image: digent:2.0                                # built from this folder
+    image: digent:2.1                                # built from this folder
     build: .
     container_name: digent
     restart: unless-stopped
@@ -36,6 +36,8 @@ services:
       DIGENT_PUBLIC_URL: ${DIGENT_PUBLIC_URL:-http://localhost:8080}
       # Needed for the first page and for Power Automate
       DIGENT_API_KEY: ${DIGENT_API_KEY:?set DIGENT_API_KEY in .env}
+      DIGENT_MCP_KEY: ${DIGENT_MCP_KEY:?set DIGENT_MCP_KEY in .env}
+      DIGENT_YOUTUBE_KEY: ${DIGENT_YOUTUBE_KEY:?set DIGENT_YOUTUBE_KEY in .env}
       # SMTP password, used when [smtp] transport = "smtp"
       DIGENT_SMTP_PASSWORD: ${DIGENT_SMTP_PASSWORD:-}
       # Power Automate "When an HTTP request is received" URL (optional)

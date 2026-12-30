@@ -78,14 +78,15 @@ const MAX_BODY: usize = 30 * 1024 * 1024;
 pub struct PortalClient {
     pub http: reqwest::Client,
     pub allow_private: bool,
+    pub youtube: crate::youtube::Access,
 }
 
-pub fn portal_client(extra_ca: Option<&std::path::Path>, allow_private: bool) -> anyhow::Result<PortalClient> {
+pub fn portal_client(extra_ca: Option<&std::path::Path>, allow_private: bool, youtube: crate::youtube::Access) -> anyhow::Result<PortalClient> {
     let mut b = builder(extra_ca)?.redirect(crate::guard::redirect_policy(allow_private));
     if !allow_private {
         b = b.dns_resolver(std::sync::Arc::new(crate::guard::PublicResolver::from_env()));
     }
-    Ok(PortalClient { http: b.build()?, allow_private })
+    Ok(PortalClient { http: b.build()?, allow_private, youtube })
 }
 
 /// Client for the Power Automate and Apps Script addresses the owner configured.
@@ -172,6 +173,22 @@ pub async fn fetch_source(portal: &PortalClient, src: &SourceInput) -> FetchOutc
     if src.kind == crate::intake::KIND {
         out.status = FetchStatus::NeedsCheck;
         out.error = Some("Digent does not read this portal. Open it in your browser and record a hand check.".into());
+        return out;
+    }
+    if src.kind == "youtube" {
+        match crate::youtube::read(portal, src.url.trim()).await {
+            Ok((items, body)) => {
+                out.http_status = Some(200);
+                out.snapshot_sha256 = Some(sha256_hex(&body));
+                out.body = Some(body);
+                match apply_filters(items, &src.include_pattern, &src.exclude_pattern) {
+                    Ok(items) => (out.status, out.items) = (FetchStatus::Ok, items),
+                    Err(e) => out.error = Some(format!("{e:#}")),
+                }
+            }
+            Err(e) => out.error = Some(format!("{e:#}")),
+        }
+        out.duration_ms = started.elapsed().as_millis() as u64;
         return out;
     }
     if src.kind == "egazette" {

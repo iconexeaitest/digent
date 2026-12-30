@@ -36,10 +36,18 @@ It is built around one principle: **a human approves every client email.** The a
 
 ---
 
+
+**New in 2.1**
+
+- Your own categories (Economics, Geopolitics, Data Protection and any other), with filters on every page. Click a day on the dashboard map to list its notices.
+- [YouTube channels](docs/YOUTUBE.md) under any category, with searchable transcripts and word-for-word quotations.
+- [MCP server](docs/MCP.md): connect any AI assistant. It can read; approving and sending stay with people.
+- Source links open the portal's own page. Income Tax notifications and circulars are weekly hand checks, because that site refuses automated readers.
+
 ## Quick start: Windows
 
-1. Open [installers/Digent-2.0](installers/Digent-2.0), download `Digent-2.0-x64.zip` and unzip it.
-2. Run `Digent-2.0-setup-x64.exe`. It needs no administrator rights. The program is not signed, so Windows may warn; the folder's README says how to check the download.
+1. Open [installers/Digent-2.1](installers/Digent-2.1), download `Digent-2.1-x64.zip` and unzip it.
+2. Run `Digent-2.1-setup-x64.exe`. It needs no administrator rights. The program is not signed, so Windows may warn; the folder's README says how to check the download.
 3. Open **Digent** from the desktop. The first page creates the admin.
 4. In **Recipients**, add clients and at least one senior. In **Users**, give the senior a reviewer account.
 5. On the **Dashboard**, press **Read portals now**, open the draft and send it for review.

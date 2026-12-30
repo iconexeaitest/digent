@@ -65,6 +65,14 @@ pub fn router(app: AppRef) -> Router {
         .route("/users/{id}", post(edit_user))
         .route("/users/{id}/password", post(admin_set_password))
         .route("/settings/security", post(security_settings))
+        .route("/notices", get(find_notices))
+        .route("/notices/{id}/category", post(move_notice))
+        .route("/notices/{id}/transcript", get(get_transcript).post(set_transcript))
+        .route("/categories", get(list_categories).post(add_category))
+        .route("/categories/rename", post(rename_category))
+        .route("/categories/order", post(order_categories))
+        .route("/categories/remove", post(remove_category))
+        .route("/sources/channels", post(find_channels))
         .route("/intake/parse", post(intake_parse))
         .route("/intake/check", post(intake_check))
         .route("/audit/verify", get(audit_verify))
@@ -125,6 +133,7 @@ pub fn router(app: AppRef) -> Router {
         .route("/healthz", get(|| async { Json(json!({"ok": true, "app": "digent", "version": env!("CARGO_PKG_VERSION")})) }))
         .route("/review/{token}", get(review_page).post(review_submit))
         .route("/review/{token}/preview", get(review_preview))
+        .route("/mcp", post(crate::mcp::http).layer(DefaultBodyLimit::max(256 * 1024)))
         .nest("/api/auth", sign_in)
         .nest("/api", api)
         .layer(middleware::from_fn_with_state(app.clone(), security_headers))
@@ -155,7 +164,7 @@ async fn security_headers(State(app): State<AppRef>, req: Request, next: Next) -
     set("cross-origin-opener-policy", "same-origin");
     set("cross-origin-resource-policy", "same-origin");
     set("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
-    if path.starts_with("/api") || path.starts_with("/review") {
+    if path.starts_with("/api") || path.starts_with("/review") || path == "/mcp" {
         set("cache-control", "no-store");
     } else if !path.starts_with("/fonts") {
         set("cache-control", "no-cache");
@@ -197,12 +206,12 @@ fn cookie(h: &HeaderMap) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
-fn same_bytes(a: &str, b: &str) -> bool {
+pub(crate) fn same_bytes(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// A browser names the page a request came from. If it names another site, refuse.
-fn foreign_origin(h: &HeaderMap) -> bool {
+pub(crate) fn foreign_origin(h: &HeaderMap) -> bool {
     if h.get("sec-fetch-site").and_then(|v| v.to_str().ok()).is_some_and(|v| v == "cross-site") {
         return true;
     }
@@ -491,6 +500,9 @@ async fn status(State(app): State<AppRef>, Extension(who): Extension<Identity>) 
             "power_automate_webhook": cfg.webhook_url().is_some(),
             "power_automate_folder": cfg.automation.outbox_dir,
             "api_key_required": cfg.api_key().is_some(),
+            "youtube_key_set": cfg.youtube().key.is_some(),
+            "mcp_on": cfg.mcp_key().is_some(),
+            "mcp_may_start_reading": cfg.automation.mcp_may_start_reading,
             "drive_url_set": cfg.apps_script_url().is_some(),
             "drive_secret_set": cfg.apps_script_secret().is_some(),
             "extra_ca_file": cfg.fetch.extra_ca_file,
@@ -597,6 +609,7 @@ async fn detect_source(State(app): State<AppRef>, Json(b): Json<DetectReq>) -> R
         name: "probe".into(),
         category: "Other".into(),
         url: url.to_string(),
+        page_url: String::new(),
         kind: "html".into(),
         item_selector: String::new(),
         link_selector: String::new(),
@@ -668,6 +681,84 @@ async fn detect_source(State(app): State<AppRef>, Json(b): Json<DetectReq>) -> R
     })))
 }
 
+#[derive(Deserialize)]
+struct ChannelReq {
+    q: String,
+}
+
+/// YouTube channels for an address, an @handle or a name.
+async fn find_channels(State(app): State<AppRef>, Json(b): Json<ChannelReq>) -> R<Json<Value>> {
+    let q = b.q.trim();
+    if q.len() < 2 || q.len() > 200 {
+        return Err(AppError::BadRequest("type the channel's name, @handle or address".into()));
+    }
+    let found = crate::youtube::lookup(&app.http, q).await.map_err(|e| AppError::BadRequest(format!("{e:#}")))?;
+    Ok(Json(json!(found)))
+}
+
+// ----- notices and categories --------------------------------------------------
+
+async fn find_notices(State(app): State<AppRef>, Query(f): Query<crate::notices::Filter>) -> R<Json<Value>> {
+    Ok(Json(crate::notices::find(&app, &f)?))
+}
+
+#[derive(Deserialize)]
+struct NameReq {
+    name: String,
+}
+
+async fn move_notice(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<i64>, Json(b): Json<NameReq>) -> R<Json<Value>> {
+    Ok(Json(json!({"category": crate::notices::classify(&app, id, &b.name, &who.username)?})))
+}
+
+async fn get_transcript(State(app): State<AppRef>, Path(id): Path<i64>) -> R<Json<Value>> {
+    Ok(Json(crate::notices::transcript(&app, id)?))
+}
+
+#[derive(Deserialize)]
+struct TextReq {
+    text: String,
+}
+
+async fn set_transcript(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path(id): Path<i64>, Json(b): Json<TextReq>) -> R<Json<Value>> {
+    crate::notices::set_transcript(&app, id, &b.text, &who.username)?;
+    Ok(Json(crate::notices::transcript(&app, id)?))
+}
+
+async fn list_categories(State(app): State<AppRef>) -> R<Json<Value>> {
+    Ok(Json(json!(crate::categories::list(&app.db).map_err(ise)?)))
+}
+
+async fn add_category(State(app): State<AppRef>, Extension(who): Extension<Identity>, Json(b): Json<NameReq>) -> R<Json<Value>> {
+    Ok(Json(json!({"name": crate::categories::add(&app, &b.name, &who.username)?})))
+}
+
+#[derive(Deserialize)]
+struct RenameReq {
+    from: String,
+    to: String,
+}
+
+async fn rename_category(State(app): State<AppRef>, Extension(who): Extension<Identity>, Json(b): Json<RenameReq>) -> R<Json<Value>> {
+    crate::categories::rename(&app, &b.from, &b.to, &who.username)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct OrderReq {
+    names: Vec<String>,
+}
+
+async fn order_categories(State(app): State<AppRef>, Extension(who): Extension<Identity>, Json(b): Json<OrderReq>) -> R<Json<Value>> {
+    crate::categories::reorder(&app, &b.names, &who.username)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn remove_category(State(app): State<AppRef>, Extension(who): Extension<Identity>, Json(b): Json<NameReq>) -> R<Json<Value>> {
+    crate::categories::remove(&app, &b.name, &who.username)?;
+    Ok(Json(json!({"ok": true})))
+}
+
 async fn export_sources(State(app): State<AppRef>) -> R<Response> {
     let text = sources::export_toml(&app.db).map_err(ise)?;
     Ok((
@@ -727,7 +818,17 @@ async fn get_digest(State(app): State<AppRef>, Path(id): Path<String>) -> R<Json
             Ok((disp, aud))
         })
         .map_err(ise)?;
+    // Which of the items are videos with a transcript on record.
+    let ids: Vec<i64> = d.payload.sections.iter().flat_map(|s| &s.items).map(|i| i.item_id).collect();
+    let with_text: Vec<i64> = app
+        .db
+        .with(|c| {
+            let mut st = c.prepare("SELECT 1 FROM transcripts WHERE item_id = ?1")?;
+            ids.into_iter().filter_map(|i| st.exists([i]).map(|y| y.then_some(i)).transpose()).collect::<rusqlite::Result<_>>().map_err(Into::into)
+        })
+        .map_err(ise)?;
     let mut v = json!(d);
+    v["transcripts"] = json!(with_text);
     v["dispatches"] = json!(dispatches);
     v["audit"] = json!(audit);
     Ok(Json(v))
@@ -764,11 +865,18 @@ async fn review_preview(State(app): State<AppRef>, Path(token): Path<String>) ->
 
 #[derive(Deserialize)]
 struct ToggleReq {
-    included: bool,
+    included: Option<bool>,
+    /// A passage from the video's transcript; empty takes it off.
+    quote: Option<String>,
 }
 
 async fn toggle_item(State(app): State<AppRef>, Extension(who): Extension<Identity>, Path((id, item_id)): Path<(String, i64)>, Json(b): Json<ToggleReq>) -> R<Json<Value>> {
-    Ok(Json(json!(hitl::set_item_included(&app, &id, item_id, b.included, &who.username)?)))
+    let d = match (b.included, b.quote) {
+        (Some(on), None) => hitl::set_item_included(&app, &id, item_id, on, &who.username)?,
+        (None, Some(q)) => hitl::set_quote(&app, &id, item_id, &q, &who.username)?,
+        _ => return Err(AppError::BadRequest("send either included or quote".into())),
+    };
+    Ok(Json(json!(d)))
 }
 
 #[derive(Deserialize)]

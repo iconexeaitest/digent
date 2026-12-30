@@ -38,6 +38,19 @@ const HELP = (() => {
       ${pic("wizard", "What Digent found on a page, before anything is saved.")}
       <p>If a page is refused or builds itself in the browser, add it as a portal to check by hand. For any ministry's rules, use A ministry in the Gazette of India.</p>
       <h3>What the results mean</h3><ul><li><b>Read</b>: the list was read. Zero new items means nothing new.</li><li><b>Nothing matched</b>: the page opened but its layout may have changed.</li><li><b>Blocked by portal</b>: it refused the request.</li><li><b>Needs a hand check</b>: nobody has recorded one for this period.</li></ul>` },
+    { id: "categories", title: "Categories and filters", html: `
+      <p>Every source belongs to a category. Categories are the sections of the email and the filter buttons on the dashboard, Notices, Sources and each digest. Add your own under Categories: Economics, Geopolitics and Data Protection are there to start with.</p>
+      ${pic("categories", "Categories, in the order of the email.")}
+      <ul><li>One notice in the wrong place? Change its category on the Notices page. An open draft follows; a digest already in review does not change.</li><li>On the dashboard choose an area to see it day by day. Click a cell of the map to list its notices.</li></ul>
+      ${pic("filter-cell", "The map for one area, with one day chosen.")}` },
+    { id: "youtube", title: "YouTube channels", html: `
+      <ol><li>Get a free key for the YouTube Data API v3 in the office's Google Cloud account.</li><li>Set the environment variable <code>DIGENT_YOUTUBE_KEY</code> and restart Digent.</li><li>Sources, Add a source, A YouTube channel. Search by name, @handle or address and choose the category.</li></ol>
+      ${pic("youtube-add", "Choosing the channel and its category.")}
+      <h3>Transcripts and quotations</h3><p>YouTube gives programs no transcripts of other people's videos, so you paste them: open the video, Show transcript, copy, then Add the transcript in Digent. The words become searchable. In a draft, select a passage and press Quote the selected passage. Clients see it word for word; Digent refuses words that are not in the transcript.</p>` },
+    { id: "mcp", title: "AI assistants (MCP)", html: `
+      <p>An assistant that speaks MCP can search notices and read digests in Digent. It cannot approve, send or change anything.</p>
+      <ol><li>Set <code>DIGENT_MCP_KEY</code> to a random key of 16 characters or more and restart Digent.</li><li>Give the assistant the address of Digent followed by <code>/mcp</code> and the key as bearer token, or let it start the program <code>digent mcp</code>.</li></ol>
+      <p>What the assistant reads goes to its provider, unapproved drafts included. <code>docs/MCP.md</code> in the repository has the details.</p>` },
     { id: "email", title: "Email and links", html: `
       <p>At first Digent writes emails to the folder <code>data/mail-outbox</code> instead of sending them, so you can try everything safely.</p>
       <h3>Sending through SMTP</h3><ol><li>Open <code>digent.toml</code> in the Digent folder and fill in the <code>[smtp]</code> part.</li><li>Put the password in the environment variable <code>DIGENT_SMTP_PASSWORD</code>, never in the file.</li><li>Restart Digent, then send a test email under Settings.</li></ol>

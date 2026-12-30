@@ -202,15 +202,18 @@ fn month_index(m: &str) -> Option<u32> {
         .map(|i| i as u32 + 1)
 }
 
-fn parse(q: &str, today: NaiveDate) -> Parsed {
+/// `names`: the office's categories. A word for a regulator counts only while its category exists.
+fn parse(q: &str, today: NaiveDate, names: &[String]) -> Parsed {
     let mut p = Parsed::default();
     let mut rest = format!(" {} ", q.to_lowercase());
 
-    for (k, cat) in CATEGORIES {
-        if contains_phrase(&rest, k) {
-            p.category = Some((*cat).to_string());
-            p.understood.push((*cat).to_string());
-            rest = rest.replace(k, " ");
+    let own = names.iter().map(|n| (n.to_lowercase(), n.as_str()));
+    let known = CATEGORIES.iter().filter(|(_, c)| names.iter().any(|n| n == c)).map(|(k, c)| (k.to_string(), *c));
+    for (k, cat) in own.chain(known) {
+        if contains_phrase(&rest, &k) {
+            p.category = Some(cat.to_string());
+            p.understood.push(cat.to_string());
+            rest = rest.replace(&k, " ");
             break;
         }
     }
@@ -289,13 +292,13 @@ fn parse(q: &str, today: NaiveDate) -> Parsed {
     p
 }
 
-fn fts_query(terms: &[String], any: bool) -> String {
+pub(crate) fn fts_query(terms: &[String], any: bool) -> String {
     terms.iter().map(|t| format!("\"{t}\"*")).collect::<Vec<_>>().join(if any { " OR " } else { " " })
 }
 
 fn search(app: &AppRef, p: &Parsed, any: bool) -> AppResult<Vec<Hit>> {
     let mut sql = String::from(
-        "SELECT i.id, i.title, i.url, i.reference, i.published, i.first_seen_at, s.category, s.name, i.baseline, i.claimed_by
+        "SELECT i.id, i.title, i.url, i.reference, i.published, i.first_seen_at, coalesce(i.category, s.category), s.name, i.baseline, i.claimed_by
          FROM items i JOIN sources s ON s.id = i.source_id",
     );
     let mut wh: Vec<String> = Vec::new();
@@ -306,7 +309,7 @@ fn search(app: &AppRef, p: &Parsed, any: bool) -> AppResult<Vec<Hit>> {
         args.push(fts_query(&p.terms, any));
     }
     if let Some(c) = &p.category {
-        wh.push("s.category = ? COLLATE NOCASE".into());
+        wh.push("coalesce(i.category, s.category) = ? COLLATE NOCASE".into());
         args.push(c.clone());
     }
     if let Some(dt) = &p.doc_type {
@@ -452,7 +455,7 @@ pub fn ask(app: &AppRef, question: &str, actor: &str) -> AppResult<Answer> {
     }
 
     let today = chrono::Utc::now().with_timezone(&app.tz).date_naive();
-    let p = parse(&q, today);
+    let p = parse(&q, today, &crate::categories::names(&app.db)?);
     a.understood = p.understood.clone();
     let mut hits = search(app, &p, false)?;
     if hits.is_empty() && p.terms.len() > 1 && !is_learn {
@@ -547,20 +550,25 @@ mod tests {
     #[test]
     fn parses_regulator_period_and_words() {
         let today = d(2026, 12, 19); // Saturday
-        let p = parse("GST notifications on e-invoice last week", today);
+        let names: Vec<String> = ["GST", "Income Tax", "RBI / FEMA", "Data Protection"].map(String::from).into();
+        let p = parse("GST notifications on e-invoice last week", today, &names);
         assert_eq!(p.category.as_deref(), Some("GST"));
         assert_eq!((p.from, p.to), (Some(d(2026, 12, 7)), Some(d(2026, 12, 13))));
         assert_eq!(p.doc_type.as_deref(), Some("notification"));
         assert_eq!(p.terms, vec!["invoice"]);
 
-        let p = parse("income tax circulars in november", today);
+        let p = parse("income tax circulars in november", today, &names);
         assert_eq!(p.category.as_deref(), Some("Income Tax"));
         assert_eq!((p.from, p.to), (Some(d(2026, 11, 1)), Some(d(2026, 11, 30))));
 
-        let p = parse("notification 21/2026-central tax", today);
+        let p = parse("data protection rules this month", today, &names);
+        assert_eq!((p.category.as_deref(), p.terms.as_slice()), (Some("Data Protection"), ["rules".to_string()].as_slice()));
+        assert_eq!(parse("sebi circulars", today, &names).category, None, "that category was removed");
+
+        let p = parse("notification 21/2026-central tax", today, &names);
         assert_eq!(p.reference.as_deref(), Some("21/2026-central tax"));
 
-        let p = parse("rbi since 1 dec 2026", today);
+        let p = parse("rbi since 1 dec 2026", today, &names);
         assert_eq!(p.from, Some(d(2026, 12, 1)));
         assert!(p.terms.is_empty());
     }

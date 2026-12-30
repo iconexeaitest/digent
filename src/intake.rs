@@ -182,6 +182,7 @@ pub fn check(app: &AppRef, r: &CheckReq, actor: &str) -> AppResult<CheckResult> 
                         first_seen: now.clone(),
                         snapshot_sha256: snapshot.clone(),
                         included: true,
+                        quote: None,
                     });
                 }
             }

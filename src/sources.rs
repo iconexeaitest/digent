@@ -12,6 +12,9 @@ pub struct SourceInput {
     pub name: String,
     pub category: String,
     pub url: String,
+    /// The page a person opens, when `url` is a feed or a data address.
+    #[serde(default)]
+    pub page_url: String,
     #[serde(default = "default_kind")]
     pub kind: String,
     #[serde(default)]
@@ -62,6 +65,8 @@ fn yes() -> bool {
 pub struct Source {
     #[serde(flatten)]
     pub input: SourceInput,
+    /// Where the source's name links to: always a page made for people.
+    pub open_url: String,
     pub baseline_done: bool,
     pub last_run_at: Option<String>,
     pub last_status: Option<String>,
@@ -102,6 +107,18 @@ pub fn import_toml(db: &Db, text: &str, actor: &str) -> Result<Vec<String>> {
 }
 
 impl SourceInput {
+    /// The page to open in a browser. A feed or data address shows raw text there,
+    /// so without a page of its own the link goes to the site's front page.
+    pub fn open_url(&self) -> String {
+        if !self.page_url.trim().is_empty() {
+            return self.page_url.trim().into();
+        }
+        match url::Url::parse(self.url.trim()) {
+            Ok(u) if matches!(self.kind.as_str(), "json" | "rss") => format!("{}/", u.origin().ascii_serialization()),
+            _ => self.url.clone(),
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.id.trim().is_empty() || !self.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
             bail!("source id must be letters, digits, '-' or '_'");
@@ -113,8 +130,14 @@ impl SourceInput {
         if !matches!(u.scheme(), "http" | "https") {
             bail!("source url must be http or https");
         }
-        if !matches!(self.kind.as_str(), "rss" | "html" | "json" | "egazette" | "assisted") {
-            bail!("source kind must be 'rss', 'html', 'json', 'egazette' or 'assisted'");
+        if !matches!(self.kind.as_str(), "rss" | "html" | "json" | "egazette" | "youtube" | "assisted") {
+            bail!("source kind must be 'rss', 'html', 'json', 'egazette', 'youtube' or 'assisted'");
+        }
+        if !self.page_url.trim().is_empty() && !url::Url::parse(self.page_url.trim()).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
+            bail!("the page to open must be a web address");
+        }
+        if self.kind == "youtube" && crate::youtube::channel_id(&self.url).is_none() {
+            bail!("a YouTube source needs the channel's address, like https://www.youtube.com/channel/UC…");
         }
         if self.kind == "egazette" && self.json.ministry.trim().is_empty() {
             bail!("a Gazette source needs the ministry's name");
@@ -137,21 +160,24 @@ impl SourceInput {
 }
 
 fn from_row(r: &Row) -> rusqlite::Result<Source> {
+    let input = SourceInput {
+        id: r.get("id")?,
+        name: r.get("name")?,
+        category: r.get("category")?,
+        url: r.get("url")?,
+        page_url: r.get("page_url")?,
+        kind: r.get("kind")?,
+        item_selector: r.get("item_selector")?,
+        link_selector: r.get("link_selector")?,
+        include_pattern: r.get("include_pattern")?,
+        exclude_pattern: r.get("exclude_pattern")?,
+        enabled: r.get::<_, i64>("enabled")? == 1,
+        notes: r.get("notes")?,
+        json: serde_json::from_str(&r.get::<_, String>("options")?).unwrap_or_default(),
+    };
     Ok(Source {
-        input: SourceInput {
-            id: r.get("id")?,
-            name: r.get("name")?,
-            category: r.get("category")?,
-            url: r.get("url")?,
-            kind: r.get("kind")?,
-            item_selector: r.get("item_selector")?,
-            link_selector: r.get("link_selector")?,
-            include_pattern: r.get("include_pattern")?,
-            exclude_pattern: r.get("exclude_pattern")?,
-            enabled: r.get::<_, i64>("enabled")? == 1,
-            notes: r.get("notes")?,
-            json: serde_json::from_str(&r.get::<_, String>("options")?).unwrap_or_default(),
-        },
+        open_url: input.open_url(),
+        input,
         baseline_done: r.get::<_, i64>("baseline_done")? == 1,
         last_run_at: r.get("last_run_at")?,
         last_status: r.get("last_status")?,
@@ -264,6 +290,33 @@ pub fn upgrade_v2(db: &Db) -> Result<()> {
     })
 }
 
+/// 2.1: links open the portal's page instead of the raw data, and the Income Tax
+/// Department's pages, which refuse automated readers, become hand checks. Runs
+/// once, and leaves entries the office has changed alone.
+pub fn upgrade_v21(db: &Db, defaults_toml: &str) -> Result<()> {
+    let file: SourcesFile = toml::from_str(defaults_toml).context("parsing built-in sources")?;
+    db.tx(|c| {
+        if crate::db::meta_get(c, "sources_v21").is_some() {
+            return Ok(());
+        }
+        for d in file.sources.iter().filter(|d| !d.page_url.is_empty()) {
+            c.execute("UPDATE sources SET page_url = ?1 WHERE url = ?2 AND page_url = ''", params![d.page_url, d.url])?;
+        }
+        for d in file.sources.iter().filter(|d| matches!(d.id.as_str(), "it-notifications" | "it-circulars")) {
+            let n = c.execute(
+                "UPDATE sources SET kind = 'assisted', name = ?1, url = ?2, notes = ?3, enabled = 1, baseline_done = 1,
+                     last_status = NULL, last_error = NULL, last_run_at = NULL
+                 WHERE id = ?4 AND kind = 'html' AND url LIKE 'https://www.incometaxindia.gov.in/Pages/communications/%'",
+                params![d.name, d.url, d.notes, d.id],
+            )?;
+            if n > 0 {
+                audit(c, "upgrade", "source.updated", None, &format!("{} is now a hand check", d.id))?;
+            }
+        }
+        crate::db::meta_set(c, "sources_v21", &now_utc())
+    })
+}
+
 pub fn list(db: &Db) -> Result<Vec<Source>> {
     db.with(|c| {
         let mut st = c.prepare("SELECT * FROM sources WHERE kind != 'manual' ORDER BY category, name")?;
@@ -278,22 +331,23 @@ pub fn get(db: &Db, id: &str) -> Result<Option<Source>> {
 
 pub fn upsert(db: &Db, s: &SourceInput, actor: &str) -> Result<()> {
     s.validate()?;
-    db.with(|c| {
+    db.tx(|c| {
+        let category = crate::categories::ensure(c, &s.category)?;
         let existing: Option<String> =
             c.query_row("SELECT url FROM sources WHERE id = ?1", [&s.id], |r| r.get(0)).optional()?;
         c.execute(
             "INSERT INTO sources (id, name, category, url, kind, item_selector, link_selector,
-                 include_pattern, exclude_pattern, enabled, notes, created_at, options)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 include_pattern, exclude_pattern, enabled, notes, created_at, options, page_url)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, category = excluded.category,
                  url = excluded.url, kind = excluded.kind, item_selector = excluded.item_selector,
                  link_selector = excluded.link_selector, include_pattern = excluded.include_pattern,
                  exclude_pattern = excluded.exclude_pattern, enabled = excluded.enabled, notes = excluded.notes,
-                 options = excluded.options",
+                 options = excluded.options, page_url = excluded.page_url",
             params![
                 s.id.trim(),
                 s.name.trim(),
-                s.category.trim(),
+                category,
                 s.url.trim(),
                 s.kind,
                 s.item_selector.trim(),
@@ -303,7 +357,8 @@ pub fn upsert(db: &Db, s: &SourceInput, actor: &str) -> Result<()> {
                 s.enabled as i64,
                 s.notes.trim(),
                 now_utc(),
-                serde_json::to_string(&s.json)?
+                serde_json::to_string(&s.json)?,
+                s.page_url.trim()
             ],
         )?;
         // A new URL means a new page: take a fresh baseline so old entries are not reported as new.
@@ -372,5 +427,45 @@ title = "{title}"
         let db = Db::open_in_memory().unwrap();
         assert!(add_new_defaults(&db, V3, true).unwrap().is_empty());
         assert!(list(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn upgrade_to_2_1_opens_pages_and_makes_income_tax_a_hand_check() {
+        let db = Db::open_in_memory().unwrap();
+        let shipped = include_str!("../sources.toml");
+        db.with(|c| {
+            for (id, kind, url) in [
+                ("it-circulars", "html", "https://www.incometaxindia.gov.in/Pages/communications/circulars.aspx"),
+                ("it-notifications", "html", "https://office.example.in/own-copy"),
+                ("mine", "json", "https://data.example.in/api/list"),
+            ] {
+                c.execute("INSERT INTO sources (id, name, category, url, kind, enabled, created_at) VALUES (?1, ?1, 'Income Tax', ?3, ?2, 0, 't')", params![id, kind, url])?;
+            }
+            let file: SourcesFile = toml::from_str(shipped)?;
+            let cbic = file.sources.iter().find(|s| s.id.starts_with("cbic-")).unwrap();
+            c.execute("INSERT INTO sources (id, name, category, url, kind, created_at) VALUES ('renamed-cbic', 'x', 'GST', ?1, 'json', 't')", [&cbic.url])?;
+            Ok(())
+        })
+        .unwrap();
+        upgrade_v21(&db, shipped).unwrap();
+        let s = |id: &str| get(&db, id).unwrap().unwrap();
+        assert_eq!((s("it-circulars").input.kind.as_str(), s("it-circulars").input.enabled), ("assisted", true));
+        assert_eq!(s("it-circulars").open_url, "https://www.incometaxindia.gov.in/circulars");
+        assert_eq!(s("it-notifications").input.kind, "html", "a source the office changed is left alone");
+        assert!(s("renamed-cbic").open_url.contains("/content-page/explore-"));
+        assert_eq!(s("mine").open_url, "https://data.example.in/");
+        // Once only: an office that turns the check off keeps it off.
+        db.with(|c| Ok(c.execute("UPDATE sources SET enabled = 0 WHERE id = 'it-circulars'", [])?)).unwrap();
+        upgrade_v21(&db, shipped).unwrap();
+        assert!(!s("it-circulars").input.enabled);
+    }
+
+    #[test]
+    fn every_shipped_source_opens_a_page_a_person_can_read() {
+        let file: SourcesFile = toml::from_str(include_str!("../sources.toml")).unwrap();
+        for s in file.sources {
+            s.validate().unwrap();
+            assert!(!matches!(s.kind.as_str(), "json" | "rss") || !s.page_url.is_empty(), "{} opens raw data", s.id);
+        }
     }
 }

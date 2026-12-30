@@ -3,8 +3,9 @@
 use crate::app::{AppRef, AppResult};
 use crate::auth::Role;
 use crate::db::now_utc;
-use crate::{hitl, intake, scheduler};
-use chrono::{Datelike, Duration, NaiveDate};
+use crate::categories::{self, OF_ITEM};
+use crate::{hitl, intake, scheduler, sources};
+use chrono::{Datelike, Duration};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -28,28 +29,20 @@ pub fn build(app: &AppRef, role: Role) -> AppResult<Value> {
                     "included": s.items.iter().filter(|i| i.included).count(), "total": s.items.len()})).collect::<Vec<_>>()})
     });
 
+    let sources = sources::list(&app.db).map_err(hitl::lift)?;
     let mut v = app
         .db
         .with(|c| {
-            // Notices by week of publication and section. History counts: it is what the portals published.
-            let mut st = c.prepare(
-                "SELECT i.published, s.category, count(*) FROM items i JOIN sources s ON s.id = i.source_id
-                 WHERE i.published >= ?1 AND i.published <= ?2 GROUP BY 1, 2",
-            )?;
-            let mut weeks: Vec<BTreeMap<String, i64>> = vec![BTreeMap::new(); WEEKS as usize];
+            // Notices by day of publication and category. History counts: it is what the portals published.
+            let mut st = c.prepare(&format!(
+                "SELECT i.published, {OF_ITEM}, count(*) FROM items i JOIN sources s ON s.id = i.source_id
+                 WHERE i.published >= ?1 AND i.published <= ?2 GROUP BY 1, 2"
+            ))?;
+            let mut days: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
             let mut rows = st.query(params![first.to_string(), today.to_string()])?;
             while let Some(r) = rows.next()? {
-                let Ok(d) = r.get::<_, String>(0)?.parse::<NaiveDate>() else { continue };
-                let w = ((d - first).num_days() / 7) as usize;
-                if let Some(m) = weeks.get_mut(w) {
-                    *m.entry(r.get(1)?).or_default() += r.get::<_, i64>(2)?;
-                }
+                days.entry(r.get(0)?).or_default().insert(r.get(1)?, r.get(2)?);
             }
-            let weekly: Vec<Value> = weeks
-                .into_iter()
-                .enumerate()
-                .map(|(i, m)| json!({"week": (first + Duration::weeks(i as i64)).to_string(), "by_category": m}))
-                .collect();
 
             // Each portal's result in the latest runs, oldest first.
             let mut run_ids: Vec<(String, String)> = c
@@ -57,41 +50,22 @@ pub fn build(app: &AppRef, role: Role) -> AppResult<Value> {
                 .query_map([RUNS as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             run_ids.reverse();
-            let sources: Vec<(String, String, String, String, Option<String>, Option<String>, Option<String>, Option<i64>, Option<i64>, String)> = c
-                .prepare(
-                    "SELECT id, name, category, kind, last_status, last_error, last_run_at, last_found, last_new, url FROM sources
-                     WHERE enabled = 1 AND kind != 'manual' ORDER BY category, name",
-                )?
-                .query_map([], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
             let mut st = c.prepare("SELECT status, found, new_items FROM fetch_log WHERE run_id = ?1 AND source_id = ?2 ORDER BY id DESC LIMIT 1")?;
             let mut portals = Vec::new();
-            for (id, name, category, kind, status, error, at, found, new, url) in sources {
+            for s in sources.iter().filter(|s| s.input.enabled) {
                 let mut history = Vec::new();
                 for (run, _) in &run_ids {
                     history.push(
-                        st.query_row(params![run, id], |r| {
+                        st.query_row(params![run, s.input.id], |r| {
                             Ok(json!({"status": r.get::<_, String>(0)?, "found": r.get::<_, i64>(1)?, "new": r.get::<_, i64>(2)?}))
                         })
                         .unwrap_or(Value::Null),
                     );
                 }
-                portals.push(json!({"id": id, "name": name, "category": category, "kind": kind, "status": status, "error": error,
-                    "checked_at": at, "found": found, "new": new, "url": url, "history": history}));
+                portals.push(json!({"id": s.input.id, "name": s.input.name, "category": s.input.category, "kind": s.input.kind,
+                    "status": s.last_status, "error": s.last_error, "checked_at": s.last_run_at, "found": s.last_found, "new": s.last_new,
+                    "url": s.open_url, "history": history}));
             }
-
-            let latest: Vec<Value> = c
-                .prepare(
-                    "SELECT i.title, i.url, i.published, i.reference, s.category, s.name FROM items i JOIN sources s ON s.id = i.source_id
-                     WHERE i.published IS NOT NULL AND i.published <= ?1 ORDER BY i.published DESC, i.id DESC LIMIT 7",
-                )?
-                .query_map([today.to_string()], |r| {
-                    Ok(json!({"title": r.get::<_, String>(0)?, "url": r.get::<_, String>(1)?, "published": r.get::<_, String>(2)?,
-                        "reference": r.get::<_, Option<String>>(3)?, "category": r.get::<_, String>(4)?, "source": r.get::<_, String>(5)?}))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
 
             let activity: Vec<Value> = if matches!(role, Role::Admin | Role::Reviewer) {
                 c.prepare("SELECT at, actor, action, digest_id FROM audit_log ORDER BY id DESC LIMIT 7")?
@@ -119,10 +93,9 @@ pub fn build(app: &AppRef, role: Role) -> AppResult<Value> {
                 |r| r.get(0),
             )?;
             Ok(json!({
-                "weekly": weekly,
+                "map": {"first": first.to_string(), "weeks": WEEKS, "days": days},
                 "runs": run_ids.iter().map(|(_, at)| at).collect::<Vec<_>>(),
                 "portals": portals,
-                "latest": latest,
                 "activity": activity,
                 "new_items": new_items,
                 "review_hours": hours,
@@ -145,6 +118,7 @@ pub fn build(app: &AppRef, role: Role) -> AppResult<Value> {
         }
     }
     v["digest"] = json!(digest);
+    v["categories"] = json!(categories::names(&app.db).map_err(hitl::lift)?);
     v["running"] = json!(app.run_lock.try_lock().is_err());
     v["next_run"] = json!(scheduler::next_run(app).map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()));
     v["period"] = json!({"from": window.to_string(), "to": today.to_string()});

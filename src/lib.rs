@@ -7,6 +7,7 @@ mod app;
 mod auth;
 mod automation;
 mod bot;
+mod categories;
 mod compiler;
 mod config;
 mod dashboard;
@@ -20,11 +21,14 @@ mod help_images;
 mod hitl;
 mod intake;
 mod mailer;
+mod mcp;
+mod notices;
 mod pipeline;
 mod recipients;
 mod scheduler;
 mod sources;
 mod web;
+mod youtube;
 
 use anyhow::{bail, Context, Result};
 use app::App;
@@ -62,6 +66,13 @@ enum Cmd {
     Init,
     /// Validate configuration and sources, then exit.
     Check,
+    /// Speak MCP on standard input and output, for an AI assistant on this PC.
+    /// Passes everything on to the running Digent with the key in DIGENT_MCP_KEY.
+    Mcp {
+        /// Address of the running Digent, if it is not the one in the configuration.
+        #[arg(long)]
+        url: Option<String>,
+    },
     /// Exit 0 if Digent answers on its port (the container's health check).
     Health,
     /// Set a new password for a user (asks for it). For an admin who is locked out.
@@ -101,6 +112,7 @@ fn build_app(cfg_path: &Path) -> Result<Arc<App>> {
         let p = PathBuf::from(&cfg.sources_file);
         if p.is_absolute() { p } else { base.join(p) }
     };
+    categories::seed(&db, &cfg.digest.section_order)?;
     let n = sources::seed_from_file(&db, &sources_path)?;
     if n > 0 {
         tracing::info!("seeded {n} sources from {}", sources_path.display());
@@ -110,6 +122,7 @@ fn build_app(cfg_path: &Path) -> Result<Arc<App>> {
         tracing::info!("added {} new default source(s): {}", added.len(), added.join(", "));
     }
     sources::upgrade_v2(&db)?;
+    sources::upgrade_v21(&db, DEFAULT_SOURCES)?;
     recipients::seed(&db, &cfg.recipients.seniors, &cfg.recipients.clients)?;
 
     let tz = cfg.timezone()?;
@@ -118,7 +131,7 @@ fn build_app(cfg_path: &Path) -> Result<Arc<App>> {
         if p.is_absolute() { p } else { base.join(p) }
     });
     Ok(Arc::new(App {
-        http: fetch::portal_client(extra_ca.as_deref(), cfg.fetch.allow_private_hosts)?,
+        http: fetch::portal_client(extra_ca.as_deref(), cfg.fetch.allow_private_hosts, cfg.youtube())?,
         hooks: fetch::hook_client(extra_ca.as_deref())?,
         throttle: auth::Throttle::default(),
         run_lock: tokio::sync::Mutex::new(()),
@@ -130,7 +143,9 @@ fn build_app(cfg_path: &Path) -> Result<Arc<App>> {
 }
 
 fn start_log() {
+    // Standard output belongs to the answers of `digent mcp`.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "digent=info,tower_http=warn".into()),
         )
@@ -183,6 +198,7 @@ pub async fn cli() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&s)?);
             Ok(())
         }
+        Cmd::Mcp { url } => mcp::stdio(&cli.config, url).await,
         Cmd::Health => {
             let (cfg, _) = Config::load(&cli.config)?;
             let port = cfg.server.bind.rsplit(':').next().unwrap_or("8080").to_string();

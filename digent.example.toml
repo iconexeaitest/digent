@@ -30,6 +30,7 @@ max_items_per_section = 40     # extra items arrive unticked; the reviewer can t
 review_link_valid_hours = 168  # 7 days
 on_approval = "send"           # send | hold | record_only
 client_channel = "email"       # email | power_automate | both
+# Categories on the first start, in this order. Afterwards edit them in the app, under Categories.
 section_order = ["GST", "Income Tax", "Customs", "Corporate Laws", "RBI / FEMA", "SEBI", "ICAI"]
 disclaimer = "Titles and links are reproduced as published on the official portals. Read the source document before acting on any item."
 
@@ -40,6 +41,7 @@ extra_ca_file = ""
 # Sources on the office network (10.x, 192.168.x, this PC). Off, so that nobody can use
 # Digent to look around inside your network.
 allow_private_hosts = false    # true only if you read an intranet page
+youtube_key_env = "DIGENT_YOUTUBE_KEY"      # free key for the YouTube Data API (docs/YOUTUBE.md)
 
 [security]
 session_idle_minutes = 60      # signed out after this long without activity
@@ -63,6 +65,9 @@ api_key_env = "DIGENT_API_KEY"              # protects /api when set
 # Google Drive archive through your own Apps Script web app (docs/GOOGLE_DRIVE.md).
 apps_script_url_env = "DIGENT_GAS_URL"
 apps_script_secret_env = "DIGENT_GAS_SECRET"
+# AI assistants through MCP (docs/MCP.md). No key, no access; they can read, never approve or send.
+mcp_key_env = "DIGENT_MCP_KEY"
+mcp_may_start_reading = false               # true lets an assistant start a reading
 
 [recipients]
 # Used once, on first start. Manage the lists in the app afterwards.

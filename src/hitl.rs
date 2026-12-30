@@ -235,12 +235,17 @@ pub fn add_manual_item(app: &AppRef, id: &str, m: &ManualItem, actor: &str) -> A
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    let source_id = format!("manual-{}", slug.trim_matches('-'));
+    // Names in other scripts have no letters left for the id; their hash keeps them apart.
+    let source_id = match slug.trim_matches('-') {
+        "" => format!("manual-{}", &sha256_hex(category.to_lowercase().as_bytes())[..10]),
+        s => format!("manual-{s}"),
+    };
     let key = sha256_hex(format!("{}|{}", url, title.to_lowercase()).as_bytes());
     let now = now_utc();
     let item_id: i64 = app
         .db
         .tx(|c| {
+            let category = crate::categories::ensure(c, &category)?;
             c.execute(
                 "INSERT OR IGNORE INTO sources (id, name, category, url, kind, enabled, notes, created_at)
                  VALUES (?1, 'Added by hand', ?2, 'manual:', 'manual', 1, 'Items typed in by staff', ?3)",
@@ -274,6 +279,7 @@ pub fn add_manual_item(app: &AppRef, id: &str, m: &ManualItem, actor: &str) -> A
         first_seen: now,
         snapshot_sha256: "manual".into(),
         included: true,
+        quote: None,
     };
     section_mut(app, &mut d.payload, &category).items.push(item);
     save_draft_payload(app, id, &d.payload, actor, "digest.item_added_by_hand", &item_id.to_string())
@@ -305,13 +311,73 @@ pub fn merge_hand_check(
 /// The section for a category, created in the configured order when missing.
 fn section_mut<'a>(app: &AppRef, p: &'a mut Payload, category: &str) -> &'a mut crate::compiler::Section {
     if !p.sections.iter().any(|s| s.category.eq_ignore_ascii_case(category)) {
-        let order = &app.cfg.digest.section_order;
+        let order = crate::categories::names(&app.db).unwrap_or_default();
         p.sections.push(crate::compiler::Section { category: category.to_string(), items: vec![] });
         p.sections.sort_by_key(|s| {
             (order.iter().position(|o| o.eq_ignore_ascii_case(&s.category)).unwrap_or(usize::MAX), s.category.to_lowercase())
         });
     }
     p.sections.iter_mut().find(|s| s.category.eq_ignore_ascii_case(category)).expect("section was just added")
+}
+
+fn open_draft(app: &AppRef) -> AppResult<Option<Digest>> {
+    Ok(list(app, 20)?.into_iter().find(|d| d.status == "Draft"))
+}
+
+/// A category got a new name: the open Draft follows, everything older stays as it was.
+pub fn rename_section(app: &AppRef, from: &str, to: &str, actor: &str) -> AppResult<()> {
+    let Some(mut d) = open_draft(app)? else { return Ok(()) };
+    let mut changed = false;
+    for s in d.payload.sections.iter_mut().map(|s| &mut s.category).chain(d.payload.coverage.iter_mut().map(|c| &mut c.category)) {
+        if s.eq_ignore_ascii_case(from) {
+            *s = to.into();
+            changed = true;
+        }
+    }
+    if changed {
+        save_draft_payload(app, &d.id, &d.payload, actor, "digest.section_renamed", &format!("{from} is now {to}"))?;
+    }
+    Ok(())
+}
+
+/// A notice got another category: it changes section in the open Draft, if it is there.
+pub fn move_item(app: &AppRef, item_id: i64, category: &str, actor: &str) -> AppResult<()> {
+    let Some(mut d) = open_draft(app)? else { return Ok(()) };
+    let Some((s, i)) = d.payload.sections.iter().enumerate().find_map(|(s, sec)| sec.items.iter().position(|i| i.item_id == item_id).map(|i| (s, i))) else {
+        return Ok(());
+    };
+    if d.payload.sections[s].category.eq_ignore_ascii_case(category) {
+        return Ok(());
+    }
+    let item = d.payload.sections[s].items.remove(i);
+    d.payload.sections.retain(|s| !s.items.is_empty());
+    section_mut(app, &mut d.payload, category).items.push(item);
+    save_draft_payload(app, &d.id, &d.payload, actor, "digest.item_moved", &format!("{item_id} to {category}"))?;
+    Ok(())
+}
+
+/// Puts a passage from a video's transcript under the item, or takes it off again.
+/// The passage must stand in the stored transcript word for word.
+pub fn set_quote(app: &AppRef, id: &str, item_id: i64, quote: &str, actor: &str) -> AppResult<Digest> {
+    let quote = crate::notices::spoken(quote);
+    let mut d = get(app, id)?;
+    let item = d.payload.sections.iter_mut().flat_map(|s| &mut s.items).find(|i| i.item_id == item_id);
+    let item = item.ok_or_else(|| AppError::NotFound(format!("item {item_id} is not in this digest")))?;
+    if quote.is_empty() {
+        item.quote = None;
+    } else {
+        if !(20..=700).contains(&quote.chars().count()) {
+            return Err(AppError::BadRequest("a quotation has 20 to 700 characters".into()));
+        }
+        let t = crate::notices::transcript(app, item_id)?;
+        let text = t["text"].as_str().ok_or_else(|| AppError::BadRequest("paste the video's transcript first".into()))?;
+        if !crate::notices::spoken(text).contains(&quote) {
+            return Err(AppError::BadRequest("those words are not in the transcript; select the passage there and copy it unchanged".into()));
+        }
+        item.quote = Some(quote);
+    }
+    let action = if item.quote.is_some() { "digest.quote_added" } else { "digest.quote_removed" };
+    save_draft_payload(app, id, &d.payload, actor, action, &item_id.to_string())
 }
 
 pub fn set_note(app: &AppRef, id: &str, note: &str, actor: &str) -> AppResult<Digest> {
@@ -852,14 +918,14 @@ pub fn revise(app: &AppRef, id: &str, actor: &str) -> AppResult<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app::App;
     use crate::config::Config;
     use crate::db::Db;
     use std::sync::Arc;
 
-    fn test_app(dir: &std::path::Path) -> AppRef {
+    pub(crate) fn test_app(dir: &std::path::Path) -> AppRef {
         let cfg = Config::default(); // file transport, on_approval = send, client_channel = email
         let db = Db::open_in_memory().unwrap();
         db.with(|c| {
@@ -884,7 +950,7 @@ mod tests {
             cfg,
             data_dir: dir.to_path_buf(),
             db,
-            http: crate::fetch::portal_client(None, true).unwrap(),
+            http: crate::fetch::portal_client(None, true, crate::youtube::Access { api: String::new(), key: None }).unwrap(),
             hooks: reqwest::Client::new(),
             throttle: Default::default(),
             run_lock: tokio::sync::Mutex::new(()),
@@ -1088,5 +1154,53 @@ mod tests {
         submit(&app, &id, "t").await.unwrap();
         let m2 = ManualItem { title: "Another item for the digest".into(), ..m };
         assert!(matches!(add_manual_item(&app, &id, &m2, "t"), Err(AppError::Conflict(_))));
+    }
+
+    fn section_of(app: &AppRef, id: &str, item: i64) -> Option<String> {
+        get(app, id).unwrap().payload.sections.into_iter().find(|s| s.items.iter().any(|i| i.item_id == item)).map(|s| s.category)
+    }
+
+    #[tokio::test]
+    async fn a_moved_notice_changes_the_draft_but_never_what_a_senior_is_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+        crate::categories::seed(&app.db, &app.cfg.digest.section_order).unwrap();
+        let id = crate::pipeline::compile(&app, None, "t").unwrap();
+        assert_eq!(crate::notices::classify(&app, 1, "economics", "t").unwrap(), "Economics");
+        assert_eq!(section_of(&app, &id, 1).as_deref(), Some("Economics"));
+        assert!(crate::notices::classify(&app, 1, "Nonsense", "t").is_err());
+        assert!(crate::notices::classify(&app, 999, "GST", "t").is_err());
+        // In use, so it stays; an unused one goes.
+        assert!(matches!(crate::categories::remove(&app, "Economics", "t"), Err(AppError::Conflict(_))));
+        crate::categories::remove(&app, "Geopolitics", "t").unwrap();
+        crate::categories::rename(&app, "Economics", "World Economy", "t").unwrap();
+        assert_eq!(section_of(&app, &id, 1).as_deref(), Some("World Economy"));
+
+        submit(&app, &id, "t").await.unwrap();
+        let sha = get(&app, &id).unwrap().digest_sha256;
+        crate::notices::classify(&app, 1, "GST", "t").unwrap();
+        crate::categories::rename(&app, "World Economy", "Economy", "t").unwrap();
+        let after = get(&app, &id).unwrap();
+        assert_eq!((after.digest_sha256.as_str(), section_of(&app, &id, 1).as_deref()), (sha.as_str(), Some("World Economy")));
+    }
+
+    #[tokio::test]
+    async fn a_quotation_must_stand_in_the_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+        app.db.with(|c| Ok(c.execute("UPDATE items SET url = 'https://www.youtube.com/watch?v=abc' WHERE id = 1", [])?)).unwrap();
+        let id = crate::pipeline::compile(&app, None, "t").unwrap();
+        let words = "the policy rate stays\n0:07\nat its present level for now";
+        assert!(set_quote(&app, &id, 1, words, "t").is_err(), "no transcript yet");
+        assert!(crate::notices::set_transcript(&app, 2, "words", "t").is_err(), "not a video");
+        crate::notices::set_transcript(&app, 1, "0:01\nGood morning, the policy rate stays\n0:07\nat its present level for now, he said.", "t").unwrap();
+        assert!(set_quote(&app, &id, 1, "the policy rate will be cut at the next meeting", "t").is_err(), "invented");
+        assert!(set_quote(&app, &id, 1, "Good morning", "t").is_err(), "too short");
+        assert!(set_quote(&app, &id, 2, words, "t").is_err(), "another notice");
+        let d = set_quote(&app, &id, 1, words, "t").unwrap();
+        let quoted = "the policy rate stays at its present level for now";
+        assert_eq!(d.payload.sections[0].items.iter().find(|i| i.item_id == 1).unwrap().quote.as_deref(), Some(quoted));
+        submit(&app, &id, "t").await.unwrap();
+        assert!(matches!(set_quote(&app, &id, 1, "", "t"), Err(AppError::Conflict(_))), "locked while in review");
     }
 }

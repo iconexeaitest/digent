@@ -219,6 +219,10 @@ pub struct AutomationConfig {
     pub apps_script_url_env: String,
     /// Env var holding the shared secret the Apps Script checks on every call.
     pub apps_script_secret_env: String,
+    /// Env var holding the key an AI assistant uses at /mcp. No key, no access.
+    pub mcp_key_env: String,
+    /// Lets an assistant start a reading. Off: it can only look.
+    pub mcp_may_start_reading: bool,
 }
 
 impl Default for AutomationConfig {
@@ -229,11 +233,13 @@ impl Default for AutomationConfig {
             api_key_env: "DIGENT_API_KEY".into(),
             apps_script_url_env: "DIGENT_GAS_URL".into(),
             apps_script_secret_env: "DIGENT_GAS_SECRET".into(),
+            mcp_key_env: "DIGENT_MCP_KEY".into(),
+            mcp_may_start_reading: false,
         }
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FetchConfig {
     /// PEM file with extra CA or intermediate certificates to trust when fetching
@@ -243,6 +249,20 @@ pub struct FetchConfig {
     /// Allow portal addresses on the office network (private or loopback). Off by
     /// default so nobody can use Digent to reach internal machines.
     pub allow_private_hosts: bool,
+    /// Env var holding the office's key for the YouTube Data API.
+    pub youtube_key_env: String,
+    pub youtube_api: String,
+}
+
+impl Default for FetchConfig {
+    fn default() -> Self {
+        Self {
+            extra_ca_file: String::new(),
+            allow_private_hosts: false,
+            youtube_key_env: "DIGENT_YOUTUBE_KEY".into(),
+            youtube_api: "https://www.googleapis.com/youtube/v3".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -328,6 +348,14 @@ impl Config {
 
     pub fn api_key(&self) -> Option<String> {
         env_nonempty(&self.automation.api_key_env)
+    }
+
+    pub fn mcp_key(&self) -> Option<String> {
+        env_nonempty(&self.automation.mcp_key_env)
+    }
+
+    pub fn youtube(&self) -> crate::youtube::Access {
+        crate::youtube::Access { api: self.fetch.youtube_api.clone(), key: env_nonempty(&self.fetch.youtube_key_env).map(|k| k.trim().to_string()) }
     }
 
     pub fn webhook_url(&self) -> Option<String> {

@@ -41,6 +41,10 @@ pub struct PayloadItem {
     pub first_seen: String,
     pub snapshot_sha256: String,
     pub included: bool,
+    /// A passage a person picked from the video's transcript, word for word.
+    /// Left out when absent, so digests from earlier versions keep their fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -119,8 +123,10 @@ fn normalise_key(title: &str) -> String {
     title.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_payload(
     cfg: &DigestConfig,
+    order: &[String],
     period_start: NaiveDate,
     period_end: NaiveDate,
     compiled_at: &str,
@@ -145,7 +151,7 @@ pub fn build_payload(
 
     let mut cats: Vec<String> = by_cat.keys().cloned().collect();
     cats.sort_by_key(|c| {
-        let pos = cfg.section_order.iter().position(|o| o.eq_ignore_ascii_case(c)).unwrap_or(usize::MAX);
+        let pos = order.iter().position(|o| o.eq_ignore_ascii_case(c)).unwrap_or(usize::MAX);
         (pos, c.to_lowercase())
     });
 
@@ -171,6 +177,7 @@ pub fn build_payload(
                     source_name: c.source_name,
                     first_seen: c.first_seen,
                     snapshot_sha256: c.snapshot_sha256,
+                    quote: None,
                 })
                 .collect();
             Section { category: cat, items }
@@ -318,10 +325,11 @@ pub fn render_html(p: &Payload, audience: Audience, links: Option<&ReviewLinks>)
             h.push_str(&format!(
                 "<tr><td style=\"padding:10px 0;border-top:1px solid {RULE};\">\
                  <a href=\"{}\" style=\"color:{INK};text-decoration:underline;font-weight:bold;\">{}</a>\
-                 <div style=\"font-size:13px;color:{INK2};margin-top:2px;\">{}</div></td></tr>",
+                 <div style=\"font-size:13px;color:{INK2};margin-top:2px;\">{}</div>{}</td></tr>",
                 esc(&i.url),
                 esc(&i.title),
-                meta
+                meta,
+                i.quote.as_deref().map(|q| format!("<div style=\"font-size:14px;margin-top:8px;padding-left:12px;border-left:2px solid {RULE};\">&ldquo;{}&rdquo;<div style=\"font-size:12px;color:{INK2};\">Quoted from the video</div></div>", esc(q))).unwrap_or_default()
             ));
         }
         h.push_str("</table></td></tr>");
@@ -394,6 +402,9 @@ pub fn render_text(p: &Payload, audience: Audience, links: Option<&ReviewLinks>)
                 .collect::<Vec<_>>()
                 .join(" | ");
             t.push_str(&format!("  {meta}\n  {}\n", i.url));
+            if let Some(q) = &i.quote {
+                t.push_str(&format!("  Quoted from the video: \"{q}\"\n"));
+            }
         }
         t.push('\n');
     }
@@ -448,11 +459,11 @@ mod tests {
             cand(3, "GST", "Notification on GSTR-3B due date", "https://x/2", Some("2026-12-11")),
             cand(4, "GST", "Advisory on e-invoice", "https://x/4", Some("2026-12-15")),
         ];
-        let p = build_payload(&cfg, d("2026-12-12"), d("2026-12-19"), "t", cands.clone(), vec![], "");
+        let p = build_payload(&cfg, &cfg.section_order, d("2026-12-12"), d("2026-12-19"), "t", cands.clone(), vec![], "");
         assert_eq!(p.sections[0].category, "GST");
         assert_eq!(p.sections[0].items.len(), 2);
         assert_eq!(p.sections[0].items[0].item_id, 4);
-        let p2 = build_payload(&cfg, d("2026-12-12"), d("2026-12-19"), "t", cands, vec![], "");
+        let p2 = build_payload(&cfg, &cfg.section_order, d("2026-12-12"), d("2026-12-19"), "t", cands, vec![], "");
         assert_eq!(p.sha256(), p2.sha256());
 
         let mut p3 = p.clone();
@@ -466,6 +477,7 @@ mod tests {
         let cfg = DigestConfig::default();
         let mut p = build_payload(
             &cfg,
+            &cfg.section_order,
             d("2026-12-12"),
             d("2026-12-19"),
             "t",

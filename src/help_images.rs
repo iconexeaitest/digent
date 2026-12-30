@@ -21,4 +21,7 @@ images!(
     "review.webp",
     "users.webp",
     "wizard.webp",
+    "categories.webp",
+    "filter-cell.webp",
+    "youtube-add.webp",
 );

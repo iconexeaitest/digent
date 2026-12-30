@@ -178,6 +178,29 @@ CREATE TABLE IF NOT EXISTS audit_log (
     hash      TEXT NOT NULL DEFAULT ''  -- SHA-256 over this row and the previous hash
 );
 
+-- The office's categories, in the order of the email's sections.
+CREATE TABLE IF NOT EXISTS categories (
+    name     TEXT PRIMARY KEY COLLATE NOCASE,
+    position INTEGER NOT NULL
+);
+
+-- What a person copied from a video's page. Never fetched, never generated.
+CREATE TABLE IF NOT EXISTS transcripts (
+    item_id  INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    text     TEXT NOT NULL,
+    added_by TEXT NOT NULL,
+    added_at TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_fts USING fts5(
+    text, content='transcripts', content_rowid='item_id', tokenize='porter unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS trg_transcripts_ai AFTER INSERT ON transcripts BEGIN
+    INSERT INTO transcripts_fts (rowid, text) VALUES (new.item_id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_transcripts_ad AFTER DELETE ON transcripts BEGIN
+    INSERT INTO transcripts_fts (transcripts_fts, rowid, text) VALUES ('delete', old.item_id, old.text);
+END;
+
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -272,6 +295,8 @@ impl Db {
         migrate(&conn).context("migrating database")?;
         conn.execute_batch(SCHEMA).context("applying schema")?;
         add_column(&conn, "digests", "submitted_by", "TEXT")?;
+        add_column(&conn, "sources", "page_url", "TEXT NOT NULL DEFAULT ''")?;
+        add_column(&conn, "items", "category", "TEXT")?; // set when someone moved the notice
         add_column(&conn, "audit_log", "hash", "TEXT NOT NULL DEFAULT ''")?;
         conn.execute_batch("INSERT INTO items_fts (items_fts) VALUES ('rebuild');").ok();
         Ok(Self { conn: Arc::new(Mutex::new(conn)) })
