@@ -1,6 +1,6 @@
 # Version 3 plan
 
-Agreed with the owner on 30 December 2026. Only 3.0 is approved for building. 3.1 and 3.2 are the direction, not yet an order.
+Agreed with the owner on 30 December 2026. Only 3.0 is approved for building. 3.1, 3.2 and 3.3 are the direction, not yet an order.
 
 ## 3.0 Personal data
 
@@ -32,3 +32,16 @@ Open: may one client have several GSTINs (assumed yes)? Does the office have a d
 ## 3.2 (later)
 
 ROC and state items such as professional tax. "Filed or not filed" tracking is left out.
+
+## 3.3 Privacy law assistant (later, idea of 30 December 2026)
+
+A chat page for questions on the DPDP Act and Rules and the GDPR, answered by an open model the office runs itself (Nemotron or any other behind an OpenAI-compatible address such as Ollama). Off by default; Digent works fully without it.
+
+- Answers only from a stored library of official texts, with section or article and link. Nothing found: it says so.
+- DPDP and GDPR are answered apart, never blended.
+- Quoted passages are checked word for word against the library by the program, not by the model.
+- Marked as a draft for a professional to check. It never writes into a digest, a client email or the calendar: "the compiler writes no generated text" stays.
+- It gets no client names or addresses. The model's address must be on this PC or the office network unless the admin allows otherwise.
+- Accepted only after a fixed set of questions with known answers, including questions that must be refused. The owner supplies or approves that set.
+
+Check before building: licence and hardware needs of the chosen model.
